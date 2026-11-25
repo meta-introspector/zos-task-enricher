@@ -1,0 +1,19 @@
+[package]
+name = "zos-plugin"
+description = "Form 4: the tile as a ZOS plugin — the verb table ~/zos-server's registry indexes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "zos_plugin"
+path = "src/lib.rs"
+
+[[bin]]
+name = "zos-plugin"
+path = "src/main.rs"
+
+[dependencies]
+tile-core = { path = "../tile-core" }
+tile-server = { path = "../tile-server" }

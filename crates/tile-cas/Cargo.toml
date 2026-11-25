@@ -1,0 +1,18 @@
+[package]
+name = "tile-cas"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Form 5: content addressing for the app — CIDv1 blocks, DAG-CBOR tree, CARv1"
+publish = false
+
+[lib]
+name = "tile_cas"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tile-cas"
+path = "src/main.rs"
+
+# No dependencies: SHA-256 and CBOR are here, not fetched.
+[dependencies]

@@ -1,0 +1,14 @@
+[package]
+name = "tile-plugin-cdylib"
+description = "Form 1: the tile as a .so the pastebin dlopens (tile_ping/tile_render/tile_free_result)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "tile_plugin"
+crate-type = ["cdylib"]
+
+[dependencies]
+tile-core = { path = "../tile-core" }

@@ -1,0 +1,31 @@
+[package]
+name = "tile-webapp"
+description = "The browser app: the tile UI written in Rust, compiled to wasm32 and mounted into an empty page"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "tile_webapp"
+crate-type = ["cdylib"]
+
+# The only crate in this workspace with dependencies, and only because a
+# browser cannot be reached from wasm without them: `wasm-bindgen` is the
+# calling convention between Rust and the DOM, and `web-sys` is the DOM. Both
+# are generated from Web IDL, so they add no runtime of their own — the page
+# still loads one module and runs no application JavaScript.
+[dependencies]
+tile-core = { path = "../tile-core" }
+# Pinned to the pairs the pinned nixpkgs' `wasm-bindgen-cli` understands: the
+# glue and the module must agree on the bindgen schema version, and this is the
+# one `nix develop` provides.
+wasm-bindgen = "=0.2.114"
+web-sys = { version = "=0.3.91", features = [
+  "Document",
+  "Element",
+  "EventTarget",
+  "HtmlTextAreaElement",
+  "Node",
+  "Window",
+] }

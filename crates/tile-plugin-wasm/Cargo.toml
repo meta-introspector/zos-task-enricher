@@ -1,0 +1,14 @@
+[package]
+name = "tile-plugin-wasm"
+description = "Form 2: the tile as wasm32 — a dependency-free ABI for any host, served at /app/tile_plugin_wasm.wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[lib]
+name = "tile_plugin_wasm"
+crate-type = ["cdylib"]
+
+[dependencies]
+tile-core = { path = "../tile-core" }

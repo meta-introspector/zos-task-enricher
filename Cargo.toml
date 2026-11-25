@@ -1,0 +1,40 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tile-core",
+    "crates/tile-plugin-cdylib",
+    "crates/tile-plugin-wasm",
+    "crates/tile-ffi",
+    "crates/tile-server",
+    "crates/zos-plugin",
+    "crates/tile-webapp",
+    "crates/tile-cas",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+authors = ["mdupont"]
+
+# No external crates anywhere in this workspace except `tile-webapp`, on
+# purpose: every form of the plugin has to build from a bare `rustc` + `lld`,
+# which is what a chroot and a wasm32 target each get. The tile ABI is strings
+# and JSON, so `tile-core` carries its own small JSON codec instead of serde.
+#
+# `tile-webapp` is the one exception, and it is the browser: reaching the DOM
+# from wasm needs `wasm-bindgen` (the calling convention) and `web-sys` (the DOM
+# bindings), both generated from Web IDL. It depends on nothing at run time and
+# no other crate in this workspace takes a dependency.
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true
+
+# The browser app is the one crate that takes dependencies; stripping the wasm
+# before `wasm-bindgen` runs hides the `target_features` section it reads.
+[profile.release.package.tile-webapp]
+strip = false

@@ -1,0 +1,10 @@
+# The one crate in this workspace with dependencies is `tile-webapp`, the
+# browser app: reaching the DOM from wasm needs wasm-bindgen and web-sys. Both
+# are checked in under `vendor/`, so every build here — `cargo test`, a wasm32
+# build, and the nix derivations — resolves them from this tree and needs no
+# network and no registry mirror.
+[source.crates-io]
+replace-with = "vendored-sources"
+
+[source.vendored-sources]
+directory = "vendor"

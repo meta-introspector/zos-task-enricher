@@ -1,0 +1,15 @@
+/target
+/dist
+/blocks
+/result
+/.direnv
+# staged by scripts/build.sh: the tile ABI module, and the app's wasm-bindgen
+# output. web/index.html and web/app.js are source.
+/web/tile_plugin_wasm.wasm
+/web/tile_webapp.js
+/web/tile_webapp_bg.wasm
+# and the content-addressed form the page actually downloads: one file per
+# block, plus the CAR and the generated block list.
+/web/cas
+/web/app.car
+/web/tile_cas.js

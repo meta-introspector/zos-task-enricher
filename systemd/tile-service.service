@@ -1,0 +1,45 @@
+[Unit]
+Description=tile-service — kant-tile/1 tile plugin and p2p router
+Documentation=file:///home/mdupont/projects/task-enricher/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# A DynamicUser keeps the service out of the login namespace the binary lives
+# in; StateDirectory gives it the only path it writes (blocks).
+DynamicUser=yes
+StateDirectory=tile-service
+WorkingDirectory=/var/lib/tile-service
+
+# Loopback only. nginx is the door, the same rule the goap tile and the
+# pastebin's tile-service follow.
+Environment=TILE_SERVICE_BIND=127.0.0.1
+Environment=TILE_SERVICE_PORT=8870
+Environment=P2P_BLOCKS_DIR=/var/lib/tile-service/blocks
+# The browser app. Point this at the nix store copy if you deploy from the
+# flake: …/share/tile-service/web
+Environment=TILE_WEB_DIR=/home/mdupont/projects/task-enricher/web
+# P2P_PEERS and anything else local: `/etc/tile-service.env`, not the unit.
+EnvironmentFile=-/etc/tile-service.env
+
+ExecStart=/home/mdupont/projects/task-enricher/dist/tile-server serve
+Restart=on-failure
+RestartSec=2s
+
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+
+[Install]
+WantedBy=multi-user.target

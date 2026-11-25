@@ -1,0 +1,11 @@
+[package]
+name = "tile-ffi"
+description = "Form 3: a native FFI host that dlopens the tile .so and calls its C ABI"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "tile-ffi"
+path = "src/main.rs"
