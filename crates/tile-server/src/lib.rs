@@ -463,6 +463,11 @@ fn tile_fragment(request: &Request, name: &str) -> Response {
         .unwrap_or_else(|| name.to_string());
     let base = request.query("base_path").unwrap_or_default();
     let endpoint = format!("{base}/plugin/{name}");
+    // The tasks tile is a control-plane view, not a paste fragment: with
+    // no body to render it serves the live task-enrichment page instead.
+    if name == "tasks" && body.is_empty() {
+        return Response::html(200, tasks_page(&base));
+    }
     let html = tiles::render_fragment(spec, &body, &title, &endpoint);
     let paste_label = if paste_id.is_empty() { "-" } else { paste_id.as_str() };
     Response::html(200, html)
@@ -512,7 +517,7 @@ fn plugin(request: &Request, state: &State, name: &str, paste_id: &str) -> Respo
     // Control-plane tiles are operated, not merely rendered: their actions
     // dispatch straight to the tile-framework functions (the same verbs the
     // zos plugin surfaces), instead of the detect/refusal path below.
-    if matches!(name, "interp" | "layout" | "shmem" | "git" | "debug") {
+    if matches!(name, "interp" | "layout" | "shmem" | "git" | "debug" | "tasks") {
         return control_plane(request, state, name, paste_id, &action, &content, title, &payload);
     }
 
@@ -582,6 +587,18 @@ fn mount(request: &Request, name: &str, path: &str) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_page_renders_controls() {
+        let page = tasks_page("/base");
+        assert!(page.contains("/base/plugin/tasks"), "page posts to the tasks endpoint");
+        assert!(page.contains("enrichTask"), "page carries per-task enrich controls");
+        assert!(page.contains("docTask"), "page carries per-task document controls");
+        for phase in tile_framework::taskenrich::PHASES {
+            assert!(page.contains(phase), "page offers phase {phase}");
+        }
+        assert!(page.contains("Tasks dir"), "page names the tasks dir");
+    }
 
     #[test]
     fn refuses_a_path_that_climbs_out() {
@@ -772,6 +789,7 @@ fn control_plane(
         "shmem" => shmem_control(request, state, paste_id, action, content, payload),
         "git" => git_control(request, paste_id, action, content, payload),
         "debug" => debug_control(action),
+        "tasks" => tasks_control(request, action, payload),
         _ => Response::json(
             404,
             json::Json::obj([
@@ -779,6 +797,183 @@ fn control_plane(
             ]),
         ),
     }
+}
+
+fn payload_str(payload: &json::Json, request: &Request, key: &str) -> Option<String> {
+    payload
+        .get(key)
+        .and_then(json::Json::as_str)
+        .map(str::to_string)
+        .or_else(|| request.query(key))
+}
+
+fn tasks_error(status: u16, message: String) -> Response {
+    Response::json(
+        status,
+        json::Json::obj([
+            ("tile", json::Json::str("tasks")),
+            ("error", json::Json::str(message)),
+        ]),
+    )
+}
+
+/// The tasks control plane: list/status read the task store, enrich runs
+/// the enricher for one task or post with phase selection, document
+/// previews or publishes a task as a post. Enrichment runs in a detached
+/// thread (it takes minutes); poll `status` for the enriched flip.
+fn tasks_control(request: &Request, action: &str, payload: &json::Json) -> Response {
+    debug_log!("tasks_control: action={} task={:?}", action, payload.get("task"));
+    let tasks_dir = payload_str(payload, request, "tasks_dir")
+        .map(PathBuf::from)
+        .unwrap_or_else(tile_framework::default_tasks_dir);
+    match action {
+        "list" => {
+            let only = payload_str(payload, request, "task");
+            let tasks = tile_framework::list_tasks(&tasks_dir, only.as_deref());
+            let rows: Vec<json::Json> = tasks.iter().map(|t| t.to_json()).collect();
+            let count = rows.len() as f64;
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("tasks")),
+                    ("tasks_dir", json::Json::str(tasks_dir.display().to_string())),
+                    ("count", json::Json::Num(count)),
+                    ("phases", json::Json::arr(tile_framework::taskenrich::PHASES.iter().map(|p| json::Json::str(p.to_string())).collect())),
+                    ("tasks", json::Json::arr(rows)),
+                ]),
+            )
+        }
+        "status" => {
+            let Some(task) = payload_str(payload, request, "task") else {
+                return tasks_error(400, "status needs task".to_string());
+            };
+            let tasks = tile_framework::list_tasks(&tasks_dir, Some(&task));
+            match tasks.first() {
+                Some(info) => Response::json(200, info.to_json()),
+                None => tasks_error(404, format!("no such task: {task}")),
+            }
+        }
+        "enrich" => tasks_enrich(request, payload, &tasks_dir),
+        "document" => {
+            let mut opts = tile_framework::DocumentOptions::default();
+            opts.tasks_dir = tasks_dir;
+            opts.task = payload_str(payload, request, "task");
+            opts.dir = payload_str(payload, request, "dir").map(PathBuf::from);
+            opts.title = payload_str(payload, request, "title");
+            opts.description = payload_str(payload, request, "description");
+            opts.keywords = payload_str(payload, request, "keywords");
+            opts.reply_to = payload_str(payload, request, "reply_to");
+            opts.publish = matches!(payload.get("publish"), Some(json::Json::Bool(true)));
+            match tile_framework::document_task(&opts) {
+                Ok(v) => Response::json(200, v),
+                Err(e) => tasks_error(500, e),
+            }
+        }
+        _ => tasks_error(400, format!("unknown tasks action: {action} (known: list, status, enrich, document)")),
+    }
+}
+
+fn tasks_enrich(request: &Request, payload: &json::Json, tasks_dir: &Path) -> Response {
+    let mut opts = tile_framework::EnrichOptions::default();
+    opts.tasks_dir = tasks_dir.to_path_buf();
+    opts.task = payload_str(payload, request, "task");
+    opts.post = payload_str(payload, request, "post");
+    opts.dir = payload_str(payload, request, "dir").map(PathBuf::from);
+    opts.dry_run = matches!(payload.get("dry_run"), Some(json::Json::Bool(true)));
+    let mut only: Vec<String> = Vec::new();
+    if let Some(json::Json::Arr(items)) = payload.get("phases") {
+        for v in items {
+            if let Some(s) = v.as_str() {
+                only.push(s.to_string());
+            }
+        }
+    }
+    if only.is_empty() {
+        if let Some(csv) = payload_str(payload, request, "phases") {
+            only = csv.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+        }
+    }
+    let mut skip: Vec<String> = Vec::new();
+    if let Some(csv) = payload_str(payload, request, "skip") {
+        skip = csv.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect();
+    }
+    let focus = match tile_framework::resolve_focus(&only, &skip) {
+        Ok(f) => f,
+        Err(e) => return tasks_error(400, e),
+    };
+    opts.focus = focus.clone();
+    debug_log!("tasks_enrich: task={:?} post={:?} phases={:?} dry_run={}", opts.task, opts.post, focus, opts.dry_run);
+    if opts.dry_run {
+        return match tile_framework::run_enrich(&opts) {
+            Ok(v) => Response::json(200, v),
+            Err(e) => tasks_error(500, e),
+        };
+    }
+    let label = opts.task.clone().or_else(|| opts.post.clone()).unwrap_or_else(|| "all".to_string());
+    std::thread::spawn(move || {
+        match tile_framework::run_enrich(&opts) {
+            Ok(v) => debug_log!("tasks_enrich done: {}", v.dump()),
+            Err(e) => debug_log!("tasks_enrich failed: {}", e),
+        }
+    });
+    Response::json(
+        202,
+        json::Json::obj([
+            ("tile", json::Json::str("tasks")),
+            ("status", json::Json::str("started")),
+            ("task", json::Json::str(label)),
+            ("phases", json::Json::arr(focus.iter().map(|p| json::Json::str(p.clone())).collect())),
+            ("hint", json::Json::str("poll action=status until enriched flips true")),
+        ]),
+    )
+}
+
+/// The tasks tile page: every task in the store with its enrichment
+/// state, phase checkboxes for fine control, and per-task Enrich /
+/// Document buttons posting to the tasks control plane.
+fn tasks_page(base: &str) -> String {
+    let tasks_dir = tile_framework::default_tasks_dir();
+    let tasks = tile_framework::list_tasks(&tasks_dir, None);
+    let mut rows = String::new();
+    for t in &tasks {
+        let id = tiles::html_escape(&t.id);
+        let state = if t.enriched { "enriched" } else { "pending" };
+        rows.push_str(&format!(
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td id=\"st-{}\">{}</td><td><button type=\"button\" onclick=\"enrichTask('{}')\">Enrich</button> <button type=\"button\" onclick=\"docTask('{}')\">Document</button></td></tr>\n",
+            id,
+            tiles::html_escape(&t.priority),
+            tiles::html_escape(&t.area),
+            id,
+            state,
+            id,
+            id
+        ));
+    }
+    let mut checks = String::new();
+    for p in tile_framework::taskenrich::PHASES {
+        checks.push_str(&format!("<label><input type=\"checkbox\" class=\"phase\" value=\"{}\" checked> {}</label> ", p, p));
+    }
+    let endpoint = tiles::html_escape(&format!("{base}/plugin/tasks"));
+    let mut page = String::new();
+    page.push_str("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Tasks — task-enricher tile</title>");
+    page.push_str("<style>body{font-family:system-ui,sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.3em .6em}pre{background:#111;color:#eee;padding:1em;overflow:auto}</style></head><body>\n");
+    page.push_str("<h1>🧭 Tasks — task-enricher tile</h1>\n");
+    page.push_str(&format!("<p>Tasks dir: <code>{}</code> — {} tasks. Phases: {}</p>\n", tiles::html_escape(&tasks_dir.display().to_string()), tasks.len(), checks));
+    page.push_str("<table><tr><th>Task</th><th>Priority</th><th>Area</th><th>Enrichment</th><th>Actions</th></tr>\n");
+    page.push_str(&rows);
+    page.push_str("</table>\n<pre id=\"out\" aria-live=\"polite\"></pre>\n");
+    page.push_str("<script>\n");
+    page.push_str(&format!("var ENDPOINT = '{}';\n", endpoint));
+    page.push_str(concat!(
+        "function selectedPhases(){var o=[];document.querySelectorAll('.phase').forEach(function(c){if(c.checked)o.push(c.value);});return o;}\n",
+        "function post(payload){return fetch(ENDPOINT,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)}).then(function(r){return r.json();});}\n",
+        "function show(v){document.getElementById('out').textContent=JSON.stringify(v,null,2);}\n",
+        "function pollStatus(id,tries){post({action:'status',task:id}).then(function(v){var c=document.getElementById('st-'+id);if(c)c.textContent=v.enriched?'enriched':'pending';show(v);if(!v.enriched&&tries>0)setTimeout(function(){pollStatus(id,tries-1);},5000);});}\n",
+        "function enrichTask(id){show({enriching:id,phases:selectedPhases()});post({action:'enrich',task:id,phases:selectedPhases()}).then(function(v){show(v);pollStatus(id,36);});}\n",
+        "function docTask(id){post({action:'document',task:id}).then(show);}\n"
+    ));
+    page.push_str("</script>\n</body></html>\n");
+    page
 }
 
 fn layout_control(request: &Request, action: &str, content: &str, payload: &json::Json) -> Response {

@@ -152,6 +152,18 @@ pub const TILES: &[TileSpec] = &[
         js: "connectGit",
     },
     TileSpec {
+        name: "tasks",
+        icon: "🧭",
+        version: "0.1.0",
+        description: "Control plane: task-enricher views and per-task/per-post enrichment with phase control (list/enrich/document/status).",
+        mimes: &["application/vnd.tile.tasks"],
+        extensions: &[".tasks"],
+        prefixes: &[],
+        contains: &[],
+        action: "list",
+        js: "listTasks",
+    },
+    TileSpec {
         name: "debug",
         icon: "🐛",
         version: "0.1.0",
@@ -339,7 +351,7 @@ mod tests {
     fn manifest_names_every_tile() {
         let m = manifest();
         // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug).
-        assert_eq!(m.get("count").unwrap().as_f64(), Some(10.0));
+        assert_eq!(m.get("count").unwrap().as_f64(), Some(11.0));
         assert_eq!(m.get("protocol").unwrap().as_str(), Some("kant-tile/1"));
         let names: Vec<&str> = m
             .get("tiles")

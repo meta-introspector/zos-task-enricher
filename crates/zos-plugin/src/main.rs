@@ -40,6 +40,14 @@ zos-plugin — the tile plugin under the ZOS verb contract
   zos-plugin shmem edit <cid> <content...> | tree <cid> <v1> [v2...]
   zos-plugin git head|latest <path>|connect <post> <commit>
   zos-plugin debug status|on|off
-  zos-plugin document [flags]       task-enricher document (dry-run by default? no, pass flags)
-  zos-plugin enrich [flags]        task-enricher enrich
+  zos-plugin rebuild [evals|plugins|verify|mounts|all] [--type T] [--only NAME] [--cargo PATH]
+             rebuild the whole system from its posts (evals, missing plugin
+             binaries from export source posts, verification, mounts)
+  zos-plugin enrich [--task ID|--post ID|--dir PATH] [--only a,b] [--skip a,b]
+             [--dry-run] [--tasks-dir PATH] [--config PATH] [--timeout SECS]
+             enrich one task or post (or all tasks) via task-enricher, phase-selected;
+             `enrich list [--task ID]` lists tasks, `enrich phases` lists phases
+  zos-plugin document [--task ID|--dir PATH] [--title T] [--description D]
+             [--keywords K] [--reply-to ID] [--publish]
+             publish one task as a post (previewed unless --publish)
   zos-plugin --verbs                 the registry table zos_server --list reads";

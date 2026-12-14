@@ -81,7 +81,7 @@ impl ZosPlugin for TilePlugin {
     fn commands(&self) -> Vec<&'static str> {
         vec![
             "list", "render", "status", "serve", "p2p", "js", "lisp", "prolog", "interp",
-            "layout", "shmem", "git", "debug",
+            "layout", "shmem", "git", "debug", "rebuild", "enrich", "document",
         ]
     }
 
@@ -109,6 +109,9 @@ impl ZosPlugin for TilePlugin {
             "shmem" => shmem_cmd(args),
             "git" => git_cmd(args),
             "debug" => debug_cmd(args),
+            "rebuild" => rebuild_cmd(args),
+            "enrich" => enrich_cmd(args),
+            "document" => document_cmd(args),
             other => Err(format!(
                 "unknown command: {other} (known: {})",
                 self.commands().join(", ")
@@ -555,4 +558,139 @@ fn debug_cmd(args: Vec<String>) -> Result<Json, String> {
         ("ZOS_DEBUG", Json::Bool(std::env::var("ZOS_DEBUG").is_ok())),
         ("framework_debug", Json::Bool(tile_framework::debug::debug_enabled())),
     ]))
+}
+
+/// `rebuild [evals|plugins|verify|mounts|all] [--type T] [--only NAME]
+/// [--cargo PATH]` — rebuild the zos system from its posts: evals from
+/// their post bodies, missing plugin binaries from their export posts
+/// (source reconstruction + cargo build), post-plugin verification, and
+/// the mount table. See `tile_framework::rebuild`.
+fn split_csv(s: &str) -> Vec<String> {
+    s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
+}
+
+/// `enrich [--task ID|--post ID|--dir PATH] [--only a,b] [--skip a,b]
+/// [--dry-run] [--tasks-dir PATH] [--config PATH] [--enricher PATH]
+/// [--timeout SECS] | enrich list [--task ID] | enrich phases`
+///
+/// Fine control over the external task-enricher binary for one task or
+/// one post: `--only`/`--skip` select phases (the binary's `--focus`),
+/// `--dry-run` prints the plan without writing, and `--post` seeds a
+/// task dir from the post body first. With no target, every task in the
+/// tasks dir is enriched.
+fn enrich_cmd(args: Vec<String>) -> Result<Json, String> {
+    let mut opts = tile_framework::EnrichOptions::default();
+    let mut only: Vec<String> = Vec::new();
+    let mut skip: Vec<String> = Vec::new();
+    let mut list_mode = false;
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--task" if i + 1 < args.len() => { i += 1; opts.task = Some(args[i].clone()); }
+            "--post" if i + 1 < args.len() => { i += 1; opts.post = Some(args[i].clone()); }
+            "--dir" if i + 1 < args.len() => { i += 1; opts.dir = Some(std::path::PathBuf::from(args[i].clone())); }
+            "--tasks-dir" if i + 1 < args.len() => { i += 1; opts.tasks_dir = std::path::PathBuf::from(args[i].clone()); }
+            "--config" if i + 1 < args.len() => { i += 1; opts.config = Some(std::path::PathBuf::from(args[i].clone())); }
+            "--enricher" if i + 1 < args.len() => { i += 1; opts.enricher = std::path::PathBuf::from(args[i].clone()); }
+            "--only" if i + 1 < args.len() => { i += 1; only = split_csv(&args[i]); }
+            "--skip" if i + 1 < args.len() => { i += 1; skip = split_csv(&args[i]); }
+            "--timeout" if i + 1 < args.len() => { i += 1; opts.timeout_secs = args[i].parse().map_err(|_| format!("--timeout needs seconds: {}", args[i]))?; }
+            "--dry-run" => opts.dry_run = true,
+            "--all" => { opts.task = None; opts.post = None; opts.dir = None; }
+            "list" => list_mode = true,
+            "phases" => {
+                return Ok(Json::obj([
+                    ("phases", Json::arr(tile_framework::taskenrich::PHASES.iter().map(|p| Json::str(p.to_string())).collect())),
+                ]))
+            }
+            other if !other.starts_with("--") => opts.task = Some(other.to_string()),
+            flag => return Err(format!("unknown flag: {flag}")),
+        }
+        i += 1;
+    }
+    debug_log!("enrich: task={:?} post={:?} dir={:?} only={:?} skip={:?} dry_run={} list={}", opts.task, opts.post, opts.dir, only, skip, opts.dry_run, list_mode);
+    if list_mode {
+        let tasks = tile_framework::list_tasks(&opts.tasks_dir, opts.task.as_deref());
+        let rows: Vec<Json> = tasks.iter().map(|t| t.to_json()).collect();
+        let count = rows.len() as f64;
+        return Ok(Json::obj([
+            ("tasks_dir", Json::str(opts.tasks_dir.display().to_string())),
+            ("count", Json::Num(count)),
+            ("tasks", Json::arr(rows)),
+        ]));
+    }
+    opts.focus = tile_framework::resolve_focus(&only, &skip)?;
+    tile_framework::run_enrich(&opts)
+}
+
+/// `document [--task ID|--dir PATH] [--title T] [--description D]
+/// [--keywords K] [--reply-to ID] [--publish] [--tasks-dir PATH]`
+///
+/// Publish one task directory as a post (SYSTEM.md plus enrichment
+/// summary). Previewed by default; `--publish` posts it via `zos paste
+/// post` and returns the receipt.
+fn document_cmd(args: Vec<String>) -> Result<Json, String> {
+    let mut opts = tile_framework::DocumentOptions::default();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--task" if i + 1 < args.len() => { i += 1; opts.task = Some(args[i].clone()); }
+            "--dir" if i + 1 < args.len() => { i += 1; opts.dir = Some(std::path::PathBuf::from(args[i].clone())); }
+            "--tasks-dir" if i + 1 < args.len() => { i += 1; opts.tasks_dir = std::path::PathBuf::from(args[i].clone()); }
+            "--title" if i + 1 < args.len() => { i += 1; opts.title = Some(args[i].clone()); }
+            "--description" if i + 1 < args.len() => { i += 1; opts.description = Some(args[i].clone()); }
+            "--keywords" if i + 1 < args.len() => { i += 1; opts.keywords = Some(args[i].clone()); }
+            "--reply-to" if i + 1 < args.len() => { i += 1; opts.reply_to = Some(args[i].clone()); }
+            "--publish" => opts.publish = true,
+            other if !other.starts_with("--") => opts.task = Some(other.to_string()),
+            flag => return Err(format!("unknown flag: {flag}")),
+        }
+        i += 1;
+    }
+    debug_log!("document: task={:?} dir={:?} publish={}", opts.task, opts.dir, opts.publish);
+    tile_framework::document_task(&opts)
+}
+
+fn rebuild_cmd(args: Vec<String>) -> Result<Json, String> {
+    let mut phase = "all".to_string();
+    let mut type_filter: Option<String> = None;
+    let mut only: Option<String> = None;
+    let mut cargo = std::env::var("ZOS_CARGO").unwrap_or_else(|_| "cargo".to_string());
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--type" if i + 1 < args.len() => { i += 1; type_filter = Some(args[i].clone()); }
+            "--only" if i + 1 < args.len() => { i += 1; only = Some(args[i].clone()); }
+            "--cargo" if i + 1 < args.len() => { i += 1; cargo = args[i].clone(); }
+            other if !other.starts_with("--") => phase = other.to_string(),
+            _ => {}
+        }
+        i += 1;
+    }
+    debug_log!("rebuild: phase={} type={:?} only={:?} cargo={}", phase, type_filter, only, cargo);
+    let mut out = Json::obj([("phase", Json::str(phase.clone()))]);
+    let merge = |out: &mut Json, add: Json| {
+        if let (Json::Obj(dst), Json::Obj(src)) = (out, add) {
+            for (k, v) in src {
+                dst.insert(k, v);
+            }
+        }
+    };
+    if phase == "all" || phase == "evals" {
+        let r = tile_framework::rebuild_evals()?;
+        merge(&mut out, r);
+    }
+    if phase == "all" || phase == "plugins" {
+        let r = tile_framework::rebuild_missing(type_filter.clone(), only.clone(), &cargo)?;
+        merge(&mut out, r);
+    }
+    if phase == "all" || phase == "verify" {
+        let r = tile_framework::verify_post_plugins()?;
+        merge(&mut out, r);
+    }
+    if phase == "all" || phase == "mounts" {
+        let r = tile_framework::rebuild_mounts();
+        merge(&mut out, r);
+    }
+    Ok(out)
 }

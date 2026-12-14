@@ -14,9 +14,20 @@ pub mod debug;
 pub mod git;
 pub mod interp;
 pub mod layout;
+pub mod rebuild;
 pub mod shmem;
+pub mod taskenrich;
 
 pub use git::{GitRef, connect_post_to_commit, git_commit, latest_commit};
 pub use interp::{Lang, eval_inline};
 pub use layout::{Layout, LayoutConfig, load_layout, save_layout};
+pub use rebuild::{
+    rebuild_evals, rebuild_missing, rebuild_mounts, sha256_hex, verify_post_plugins,
+    zos_server_dir,
+};
 pub use shmem::{ShmemObject, VersionTree, shmem_edit, shmem_version};
+pub use taskenrich::{
+    DocumentOptions, EnrichOptions, TaskInfo, create_post_task, default_enricher,
+    default_tasks_dir, document_task, list_tasks, resolve_enrich_dir, resolve_focus,
+    run_enrich, validate_phases,
+};
