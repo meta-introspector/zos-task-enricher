@@ -13,3 +13,6 @@
 /web/cas
 /web/app.car
 /web/tile_cas.js
+# auto-generated per-directory indexes and pi session dumps — not source
+INDEX.md
+pi-session-*.html

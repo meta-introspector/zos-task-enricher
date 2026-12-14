@@ -163,3 +163,16 @@ sudo systemctl enable --now tile-service
 
 See `docs/FORMS.md` for what each of the seven forms is responsible for, and
 what it deliberately is not.
+
+## Uncommitted work, reviewed and branched
+
+The tile-framework work that lived uncommitted in the tree is reviewed in
+`docs/review-uncommitted-work.md` and committed on two stacked branches:
+
+- `feat/tile-framework` — the framework crate + control-plane tiles
+- `feat/tile-framework-rebuild-enrich` — rebuild/taskenrich modules and the
+  tasks control plane
+
+`python3 scripts/build_review_tile.py` regenerates the review tile served by
+the tile API at `http://127.0.0.1:18099/tiles/task-enricher-review/`.
+Per-crate notes live in `crates/tile-framework/README.md`.
