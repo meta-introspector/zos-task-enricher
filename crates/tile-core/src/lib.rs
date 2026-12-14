@@ -24,8 +24,18 @@ use tiles::TileSpec;
 pub const PROTOCOL: &str = "kant-tile/1";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Debug logging, enabled by the `TILE_CORE_DEBUG` environment variable.
+macro_rules! debug_log {
+    ($($arg:tt)*) => {{
+        if std::env::var("TILE_CORE_DEBUG").is_ok() {
+            eprintln!("[TILE-CORE DEBUG] {}", format_args!($($arg)*));
+        }
+    }};
+}
+
 /// Build the plugin's answer for one request string.
 pub fn tile_telemetry(function: &str, input: &str) -> Json {
+    debug_log!("tile_telemetry: function={} input_len={}", function, input.len());
     let digest = simple_hash(input.as_bytes());
     let cid_str = base32(&digest);
     Json::obj([
@@ -76,6 +86,7 @@ fn base32(bytes: &[u8]) -> String {
 }
 
 pub fn respond(input: &str) -> String {
+    debug_log!("respond: input_len={}", input.len());
     let req = Request::parse(input);
 
     let endpoint = match req.mount.as_deref() {
@@ -122,6 +133,7 @@ pub fn respond(input: &str) -> String {
 /// agrees. This is what a ZOS `render` verb and `POST /tiles/<name>` answer.
 /// Returns JSON containing the HTML fragment and telemetry.
 pub fn render_named(name: &str, content: &str, title: &str, endpoint: &str) -> Option<Json> {
+    debug_log!("render_named: name={} content_len={}", name, content.len());
     let spec = tiles::by_name(name)?;
     let html = tiles::render_fragment(spec, content, title, endpoint);
     let mut out = Json::obj([
@@ -134,6 +146,7 @@ pub fn render_named(name: &str, content: &str, title: &str, endpoint: &str) -> O
 /// `detect` — the answer the pastebin's `detect` action returns: a string
 /// `true`/`false` under the tile's key, plus the fragment when it matched.
 pub fn detect_answer(content: &str, title: &str, mime: &str, endpoint: &str) -> Json {
+    debug_log!("detect_answer: title={} content_len={}", title, content.len());
     let spec = match tiles::detect(title, mime, content) {
         Some(spec) => spec,
         None => return Json::obj([("detected", Json::Bool(false))]),

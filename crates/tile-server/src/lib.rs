@@ -26,6 +26,16 @@ use tile_core::{detect_answer, json, tiles, PROTOCOL, VERSION};
 
 use http::{Request, Response};
 
+/// Debug logging, enabled by the `TILE_DEBUG` environment variable.
+/// Every tile render, page request, and p2p operation records a line when on.
+macro_rules! debug_log {
+    ($($arg:tt)*) => {{
+        if std::env::var("TILE_DEBUG").is_ok() {
+            eprintln!("[TILE-DEBUG] {}", format_args!($($arg)*));
+        }
+    }};
+}
+
 #[derive(Debug, Clone)]
 pub struct Config {
     pub bind: String,
@@ -68,6 +78,9 @@ impl Default for Config {
 struct State {
     p2p: p2p::Router,
     web_dir: PathBuf,
+    /// The shmem control plane's object store: every object edited through
+    /// the `shmem` tile, each carrying its framework version tree.
+    shmem: std::sync::Mutex<Vec<tile_framework::ShmemObject>>,
 }
 
 /// Bind and serve forever. Returns only on a bind or accept error.
@@ -77,6 +90,7 @@ pub fn run(config: Config) -> std::io::Result<()> {
     let state = Arc::new(State {
         p2p: p2p::Router::new(config.peers.clone(), config.blocks_dir.clone()),
         web_dir: config.web_dir.clone(),
+        shmem: std::sync::Mutex::new(Vec::new()),
     });
 
     eprintln!("🧩 tile-service {VERSION} — http://{address}");
@@ -110,6 +124,8 @@ fn handle(mut stream: TcpStream, state: &State) -> std::io::Result<()> {
         }
     };
 
+    debug_log!("request: method={} path={} query={} body_len={}", request.method, request.path, request.query_string, request.body.len());
+
     let response = route(&request, state);
     http::write_response(&mut stream, &response)?;
     stream.flush()
@@ -140,6 +156,7 @@ fn route(request: &Request, state: &State) -> Response {
         ("GET", ["api", "tiles", name, "telemetry"]) => Response::json(200, tile_telemetry_summary(name)),
         ("GET", ["api", "telemetry"]) => Response::json(200, telemetry_aggregate()),
         ("GET", ["api", "zos", "verbs"]) => Response::json(200, zos_verbs()),
+        ("POST", ["interp"]) => interp_eval(request),
         ("GET", ["tiles"]) => Response::html(200, index_page()),
         // `/app` gets a redirect, not the page: the app fetches the wasm module
         // relative to its own URL, and `/app` has no directory to resolve
@@ -151,8 +168,8 @@ fn route(request: &Request, state: &State) -> Response {
         ("GET", ["app"]) => static_app(state, ""),
         ("GET", ["app", rest @ ..]) => static_app(state, &rest.join("/")),
         ("GET", ["tiles", name]) | ("POST", ["tiles", name]) => tile_fragment(request, name),
-        ("GET", ["plugin", name]) | ("POST", ["plugin", name]) => plugin(request, name, ""),
-        ("GET", ["plugin", name, id]) | ("POST", ["plugin", name, id]) => plugin(request, name, id),
+        ("GET", ["plugin", name]) | ("POST", ["plugin", name]) => plugin(request, state, name, ""),
+        ("GET", ["plugin", name, id]) | ("POST", ["plugin", name, id]) => plugin(request, state, name, id),
         ("GET", ["tile", name]) | ("POST", ["tile", name]) => mount(request, name, ""),
         ("GET", ["tile", name, ..]) | ("POST", ["tile", name, ..]) => {
             let rest = segments[2..].join("/");
@@ -165,6 +182,50 @@ fn route(request: &Request, state: &State) -> Response {
         ("PUT", ["p2p", "block", cid]) => state.p2p.put_block(cid, request),
         ("GET", []) => Response::html(200, index_page()),
         _ => Response::text(404, format!("no route: {} {}", request.method, request.path)),
+    }
+}
+
+/// `POST /interp?lang=js|lisp|prolog` — run a small program inlined in a
+/// tile fragment (the tile-framework interpreters) and return its result
+/// as JSON. The body is the source; `lang` defaults to `js`.
+fn interp_eval(request: &Request) -> Response {
+    let lang_name = request.query("lang").unwrap_or_else(|| "js".to_string());
+    let lang = match lang_name.as_str() {
+        "js" | "javascript" => tile_framework::Lang::Js,
+        "lisp" => tile_framework::Lang::Lisp,
+        "prolog" => tile_framework::Lang::Prolog,
+        other => {
+            return Response::json(
+                400,
+                json::Json::obj([
+                    ("error", json::Json::str(format!("unknown lang: {other} (known: js, lisp, prolog)"))),
+                ]),
+            )
+        }
+    };
+    if request.body.trim().is_empty() {
+        return Response::json(
+            400,
+            json::Json::obj([("error", json::Json::str("empty source"))]),
+        );
+    }
+    debug_log!("interp_eval: lang={} source_len={}", lang_name, request.body.len());
+    match tile_framework::eval_inline(lang, &request.body) {
+        Ok(result) => Response::json(
+            200,
+            json::Json::obj([
+                ("lang", json::Json::str(lang.name())),
+                ("result", json::Json::str(result)),
+                ("source_len", json::Json::Num(request.body.len() as f64)),
+            ]),
+        ),
+        Err(error) => Response::json(
+            400,
+            json::Json::obj([
+                ("lang", json::Json::str(lang.name())),
+                ("error", json::Json::str(error)),
+            ]),
+        ),
     }
 }
 
@@ -410,7 +471,7 @@ fn tile_fragment(request: &Request, name: &str) -> Response {
 }
 
 /// `POST /plugin/<name>[/<id>]` — the action a fragment's button posts.
-fn plugin(request: &Request, name: &str, paste_id: &str) -> Response {
+fn plugin(request: &Request, state: &State, name: &str, paste_id: &str) -> Response {
     let Some(spec) = tiles::by_name(name) else {
         return Response::json(
             404,
@@ -447,6 +508,13 @@ fn plugin(request: &Request, name: &str, paste_id: &str) -> Response {
         .unwrap_or("");
     let base = request.query("base_path").unwrap_or_default();
     let endpoint = format!("{base}/plugin/{name}");
+
+    // Control-plane tiles are operated, not merely rendered: their actions
+    // dispatch straight to the tile-framework functions (the same verbs the
+    // zos plugin surfaces), instead of the detect/refusal path below.
+    if matches!(name, "interp" | "layout" | "shmem" | "git" | "debug") {
+        return control_plane(request, state, name, paste_id, &action, &content, title, &payload);
+    }
 
     if action == "detect" {
         return Response::json(
@@ -547,6 +615,7 @@ mod tests {
         State {
             p2p: p2p::Router::new(Vec::new(), web_dir.join("blocks")),
             web_dir,
+            shmem: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -567,6 +636,51 @@ mod tests {
 
         // The CID is still only a file name under the web directory.
         assert_eq!(static_app(&state, "cas/../../Cargo.toml").status, 404);
+    }
+
+    #[test]
+    fn control_planes_run_the_framework_functions() {
+        let state = state_for(web_fixture("control"));
+        let request = Request {
+            method: "POST".to_string(),
+            path: "/plugin/x".to_string(),
+            query_string: String::new(),
+            headers: std::collections::BTreeMap::new(),
+            body: String::new(),
+        };
+        let empty = json::Json::obj([]);
+        let body_of = |response: &Response| String::from_utf8_lossy(&response.body).to_string();
+
+        // interp: JS evaluated by the framework, through the tile control plane.
+        let js_payload = json::Json::obj([("lang", json::Json::str("js"))]);
+        let response = control_plane(&request, &state, "interp", "", "run", "1 + 2", "", &js_payload);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("\"result\":\"3\""), "{}", body_of(&response));
+
+        // shmem: edit creates version 1 in the State store; version reads it back.
+        let response = control_plane(&request, &state, "shmem", "post/1", "edit", "hello", "", &empty);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("\"version\":1"), "{}", body_of(&response));
+        let response = control_plane(&request, &state, "shmem", "post/1", "version", "", "", &empty);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("\"head\":1"), "{}", body_of(&response));
+
+        // git: connect a post to a commit SHA.
+        let sha = "a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4e5f6a1b2";
+        let git_payload = json::Json::obj([("commit", json::Json::str(sha))]);
+        let response = control_plane(&request, &state, "git", "paste/9", "connect", "", "", &git_payload);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("\"is_sha\":true"), "{}", body_of(&response));
+
+        // layout: the default layout is shown as its tile-slot configuration.
+        let response = control_plane(&request, &state, "layout", "", "show", "", "", &empty);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("slot-1"), "{}", body_of(&response));
+
+        // debug: status reports the logging gates (never toggled here: env is process-wide).
+        let response = control_plane(&request, &state, "debug", "", "status", "", "", &empty);
+        assert_eq!(response.status, 200);
+        assert!(body_of(&response).contains("TILE_DEBUG"), "{}", body_of(&response));
     }
 }
 
@@ -593,5 +707,337 @@ the <code>.so</code> and the wasm module load.</p>
 <a href="/api/zos/verbs">/api/zos/verbs</a> · <a href="/health">/health</a> ·
 <a href="/p2p/peers">/p2p/peers</a> · <a href="/p2p/route/tiles">/p2p/route/tiles</a></p>
 </body></html>"#
+    )
+}
+
+/// The control planes behind the control-plane tiles (`interp`, `layout`,
+/// `shmem`, `git`, `debug`): each action runs the tile-framework function
+/// the tile names, with the JSON payload's `content` (or `?body=`) as its
+/// input. These are the same functions the zos plugin surfaces as verbs;
+/// the tile is the browser-facing control plane for them.
+fn control_plane(
+    request: &Request,
+    state: &State,
+    name: &str,
+    paste_id: &str,
+    action: &str,
+    content: &str,
+    title: &str,
+    payload: &json::Json,
+) -> Response {
+    let _ = title;
+    debug_log!("control_plane: tile={} action={} content_len={}", name, action, content.len());
+    match name {
+        "interp" => {
+            let lang_name = payload
+                .get("lang")
+                .and_then(json::Json::as_str)
+                .map(str::to_string)
+                .or_else(|| request.query("lang"))
+                .unwrap_or_else(|| "js".to_string());
+            let lang = match lang_name.as_str() {
+                "js" | "javascript" => tile_framework::Lang::Js,
+                "lisp" => tile_framework::Lang::Lisp,
+                "prolog" => tile_framework::Lang::Prolog,
+                other => {
+                    return Response::json(
+                        400,
+                        json::Json::obj([
+                            ("tile", json::Json::str("interp")),
+                            ("error", json::Json::str(format!("unknown lang: {other} (known: js, lisp, prolog)"))),
+                        ]),
+                    )
+                }
+            };
+            match tile_framework::eval_inline(lang, content) {
+                Ok(result) => Response::json(
+                    200,
+                    json::Json::obj([
+                        ("tile", json::Json::str("interp")),
+                        ("lang", json::Json::str(lang.name())),
+                        ("result", json::Json::str(result)),
+                    ]),
+                ),
+                Err(error) => Response::json(
+                    400,
+                    json::Json::obj([
+                        ("tile", json::Json::str("interp")),
+                        ("lang", json::Json::str(lang.name())),
+                        ("error", json::Json::str(error)),
+                    ]),
+                ),
+            }
+        }
+        "layout" => layout_control(request, action, content, payload),
+        "shmem" => shmem_control(request, state, paste_id, action, content, payload),
+        "git" => git_control(request, paste_id, action, content, payload),
+        "debug" => debug_control(action),
+        _ => Response::json(
+            404,
+            json::Json::obj([
+                ("error", json::Json::str(format!("no control plane named {name}"))),
+            ]),
+        ),
+    }
+}
+
+fn layout_control(request: &Request, action: &str, content: &str, payload: &json::Json) -> Response {
+    let layout_name = payload
+        .get("layout")
+        .and_then(json::Json::as_str)
+        .map(str::to_string)
+        .or_else(|| request.query("layout"))
+        .unwrap_or_else(|| "dashboard".to_string());
+    let config = tile_framework::LayoutConfig::default();
+    match action {
+        "save" => {
+            let parsed = match json::parse(content) {
+                Ok(value) => value,
+                Err(error) => {
+                    return Response::json(
+                        400,
+                        json::Json::obj([
+                            ("tile", json::Json::str("layout")),
+                            ("error", json::Json::str(format!("layout is not JSON: {error}"))),
+                        ]),
+                    )
+                }
+            };
+            let Some(layout) = tile_framework::Layout::from_json(&parsed) else {
+                return Response::json(
+                    400,
+                    json::Json::obj([
+                        ("tile", json::Json::str("layout")),
+                        ("error", json::Json::str("content is not a layout (title/base_path/slots)")),
+                    ]),
+                );
+            };
+            match tile_framework::save_layout(&config, &layout_name, &layout) {
+                Ok(()) => Response::json(
+                    200,
+                    json::Json::obj([
+                        ("tile", json::Json::str("layout")),
+                        ("saved", json::Json::str(layout_name)),
+                        ("slots", json::Json::Num(layout.slots.len() as f64)),
+                    ]),
+                ),
+                Err(error) => Response::json(
+                    500,
+                    json::Json::obj([
+                        ("tile", json::Json::str("layout")),
+                        ("error", json::Json::str(format!("save layout: {error}"))),
+                    ]),
+                ),
+            }
+        }
+        "render" => {
+            let layout = tile_framework::load_layout(&config, &layout_name);
+            let mut fragments = std::collections::BTreeMap::new();
+            for slot in &layout.slots {
+                let html = tile_core::render_named(&slot.tile, "", &slot.title, "/plugin/control")
+                    .and_then(|value| value.get("html").and_then(json::Json::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                fragments.insert(slot.name.clone(), html);
+            }
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("layout")),
+                    ("layout", json::Json::str(layout_name)),
+                    ("html", json::Json::Str(layout.render(&fragments))),
+                ]),
+            )
+        }
+        _ => {
+            let layout = tile_framework::load_layout(&config, &layout_name);
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("layout")),
+                    ("layout", layout.to_json()),
+                ]),
+            )
+        }
+    }
+}
+
+fn shmem_control(
+    request: &Request,
+    state: &State,
+    paste_id: &str,
+    action: &str,
+    content: &str,
+    payload: &json::Json,
+) -> Response {
+    let cid = payload
+        .get("cid")
+        .and_then(json::Json::as_str)
+        .map(str::to_string)
+        .or_else(|| request.query("cid"))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            if paste_id.is_empty() {
+                "tile/shmem".to_string()
+            } else {
+                paste_id.to_string()
+            }
+        });
+    match action {
+        "version" => {
+            let guard = state.shmem.lock().unwrap_or_else(|e| e.into_inner());
+            match tile_framework::shmem_version(&guard, &cid) {
+                Some(tree) => {
+                    let nodes: Vec<json::Json> = tree
+                        .nodes
+                        .iter()
+                        .map(|node| {
+                            json::Json::obj([
+                                ("id", json::Json::Num(node.id as f64)),
+                                (
+                                    "parent_id",
+                                    match node.parent_id {
+                                        Some(parent) => json::Json::Num(parent as f64),
+                                        None => json::Json::Null,
+                                    },
+                                ),
+                                ("hash", json::Json::str(node.content_hash.clone())),
+                            ])
+                        })
+                        .collect();
+                    Response::json(
+                        200,
+                        json::Json::obj([
+                            ("tile", json::Json::str("shmem")),
+                            ("cid", json::Json::str(cid)),
+                            ("head", json::Json::Num(tree.head as f64)),
+                            ("nodes", json::Json::arr(nodes)),
+                        ]),
+                    )
+                }
+                None => Response::json(
+                    404,
+                    json::Json::obj([
+                        ("tile", json::Json::str("shmem")),
+                        ("error", json::Json::str(format!("no shmem object {cid}"))),
+                    ]),
+                ),
+            }
+        }
+        _ => {
+            if content.is_empty() {
+                return Response::json(
+                    400,
+                    json::Json::obj([
+                        ("tile", json::Json::str("shmem")),
+                        ("error", json::Json::str("empty content")),
+                    ]),
+                );
+            }
+            let mut guard = state.shmem.lock().unwrap_or_else(|e| e.into_inner());
+            let version = tile_framework::shmem_edit(&mut guard, &cid, content.as_bytes().to_vec());
+            let versions = guard
+                .iter()
+                .find(|object| object.cid == cid)
+                .map(|object| object.version_tree.nodes.len())
+                .unwrap_or(0);
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("shmem")),
+                    ("cid", json::Json::str(cid)),
+                    ("version", json::Json::Num(version as f64)),
+                    ("versions", json::Json::Num(versions as f64)),
+                    ("content", json::Json::str(content)),
+                ]),
+            )
+        }
+    }
+}
+
+fn git_control(request: &Request, paste_id: &str, action: &str, content: &str, payload: &json::Json) -> Response {
+    match action {
+        "connect" => {
+            let post = payload
+                .get("post")
+                .and_then(json::Json::as_str)
+                .map(str::to_string)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| paste_id.to_string());
+            let commit_text = payload
+                .get("commit")
+                .and_then(json::Json::as_str)
+                .map(str::to_string)
+                .or_else(|| request.query("commit"))
+                .unwrap_or_else(|| content.trim().to_string());
+            if post.is_empty() || commit_text.is_empty() {
+                return Response::json(
+                    400,
+                    json::Json::obj([
+                        ("tile", json::Json::str("git")),
+                        ("error", json::Json::str("connect needs a post (payload post or paste id) and a commit (payload commit or content)")),
+                    ]),
+                );
+            }
+            let git_ref = tile_framework::connect_post_to_commit(&post, &commit_text);
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("git")),
+                    ("post", json::Json::str(post)),
+                    ("commit", json::Json::str(git_ref.as_str())),
+                    ("is_sha", json::Json::Bool(git_ref.is_sha())),
+                ]),
+            )
+        }
+        "latest" => {
+            let path = payload
+                .get("path")
+                .and_then(json::Json::as_str)
+                .map(str::to_string)
+                .or_else(|| request.query("path"))
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| content.to_string());
+            let path = if path.is_empty() { ".".to_string() } else { path };
+            let commit = tile_framework::latest_commit(&path)
+                .map(|git_ref| json::Json::str(git_ref.as_str().to_string()))
+                .unwrap_or(json::Json::Null);
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("git")),
+                    ("path", json::Json::str(path)),
+                    ("commit", commit),
+                ]),
+            )
+        }
+        _ => {
+            let commit = tile_framework::git_commit()
+                .map(|git_ref| json::Json::str(git_ref.as_str().to_string()))
+                .unwrap_or(json::Json::Null);
+            Response::json(
+                200,
+                json::Json::obj([
+                    ("tile", json::Json::str("git")),
+                    ("commit", commit),
+                ]),
+            )
+        }
+    }
+}
+
+fn debug_control(action: &str) -> Response {
+    match action {
+        "on" => std::env::set_var("TILE_DEBUG", "1"),
+        "off" => std::env::remove_var("TILE_DEBUG"),
+        _ => {}
+    }
+    Response::json(
+        200,
+        json::Json::obj([
+            ("tile", json::Json::str("debug")),
+            ("TILE_DEBUG", json::Json::Bool(std::env::var("TILE_DEBUG").is_ok())),
+            ("TILE_CORE_DEBUG", json::Json::Bool(std::env::var("TILE_CORE_DEBUG").is_ok())),
+            ("ZOS_DEBUG", json::Json::Bool(std::env::var("ZOS_DEBUG").is_ok())),
+        ]),
     )
 }

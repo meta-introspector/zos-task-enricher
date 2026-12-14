@@ -8,6 +8,17 @@
 
 use crate::json::Json;
 
+/// Per-tile debug logging, same `TILE_CORE_DEBUG` gate as `tile-core`'s
+/// `debug_log!`: `TILE_CORE_DEBUG=1` logs every detection and fragment
+/// render with the tile's name.
+macro_rules! tiles_debug_log {
+    ($($arg:tt)*) => {{
+        if std::env::var("TILE_CORE_DEBUG").is_ok() {
+            eprintln!("[TILE-CORE DEBUG] {}", format_args!($($arg)*));
+        }
+    }};
+}
+
 pub struct TileSpec {
     pub name: &'static str,
     pub icon: &'static str,
@@ -87,6 +98,71 @@ pub const TILES: &[TileSpec] = &[
         action: "analyze",
         js: "analyzeTulip",
     },
+    // Control-plane tiles: not detectors for paste content, but the tiles
+    // through which the framework functions (interpreters, layouts, shmem,
+    // git, debug) are operated. Their fragments post to /plugin/<name>,
+    // where tile-server dispatches to tile-framework; the same functions
+    // are zos-plugin verbs (js/lisp/prolog/layout/shmem/git/debug).
+    TileSpec {
+        name: "interp",
+        icon: "🧩",
+        version: "0.1.0",
+        description: "Control plane: run inlined JS, Lisp or Prolog in the tile-framework interpreters.",
+        mimes: &["text/javascript", "application/javascript", "text/x-lisp", "application/lisp", "text/prolog"],
+        extensions: &[".js", ".lisp", ".lsp", ".pl", ".prolog"],
+        prefixes: &[],
+        contains: &[],
+        action: "run",
+        js: "runInterp",
+    },
+    TileSpec {
+        name: "layout",
+        icon: "🧱",
+        version: "0.1.0",
+        description: "Control plane: editable page layouts as configurations of tiles (show/render/save).",
+        mimes: &["application/vnd.tile.layout+json", "text/x-tile-layout"],
+        extensions: &[".layout.json"],
+        prefixes: &[],
+        contains: &[],
+        action: "show",
+        js: "layoutTile",
+    },
+    TileSpec {
+        name: "shmem",
+        icon: "🗄️",
+        version: "0.1.0",
+        description: "Control plane: shared-memory objects edited with a version tree (edit/version).",
+        mimes: &["application/vnd.tile.shmem"],
+        extensions: &[".shmem"],
+        prefixes: &[],
+        contains: &[],
+        action: "edit",
+        js: "editShmem",
+    },
+    TileSpec {
+        name: "git",
+        icon: "🔀",
+        version: "0.1.0",
+        description: "Control plane: connect posts to git commits (head/latest/connect).",
+        mimes: &["application/vnd.tile.git"],
+        extensions: &[".gitref"],
+        prefixes: &[],
+        contains: &[],
+        action: "head",
+        js: "connectGit",
+    },
+    TileSpec {
+        name: "debug",
+        icon: "🐛",
+        version: "0.1.0",
+        description: "Control plane: tile debug logging status and toggles (status/on/off).",
+        mimes: &["application/vnd.tile.debug"],
+        extensions: &[".tiledebug"],
+        prefixes: &[],
+        contains: &[],
+        action: "status",
+        js: "debugTile",
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static TileSpec> {
@@ -97,6 +173,12 @@ pub fn by_name(name: &str) -> Option<&'static TileSpec> {
 /// extension, then a content prefix, then a substring. First match wins, so a
 /// `.lean` file that also mentions `constraint` stays Lean.
 pub fn detect(title: &str, mime: &str, content: &str) -> Option<&'static TileSpec> {
+    let found = detect_inner(title, mime, content);
+    tiles_debug_log!("detect: title={} mime={} -> {}", title, mime, found.map(|t| t.name).unwrap_or("(none)"));
+    found
+}
+
+fn detect_inner(title: &str, mime: &str, content: &str) -> Option<&'static TileSpec> {
     let mime = mime.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
     if !mime.is_empty() {
         if let Some(t) = TILES.iter().find(|t| t.mimes.iter().any(|m| *m == mime)) {
@@ -156,6 +238,7 @@ pub fn manifest() -> Json {
 /// in rather than built here because the same tile is served on loopback, behind
 /// an nginx prefix, and from a Worker at a different origin.
 pub fn render_fragment(spec: &'static TileSpec, content: &str, title: &str, endpoint: &str) -> String {
+    tiles_debug_log!("render_fragment: tile={} title={} content_len={}", spec.name, title, content.len());
     let name = spec.name;
     let js = spec.js;
     format!(
@@ -255,7 +338,16 @@ mod tests {
     #[test]
     fn manifest_names_every_tile() {
         let m = manifest();
-        assert_eq!(m.get("count").unwrap().as_f64(), Some(5.0));
+        // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug).
+        assert_eq!(m.get("count").unwrap().as_f64(), Some(10.0));
         assert_eq!(m.get("protocol").unwrap().as_str(), Some("kant-tile/1"));
+        let names: Vec<&str> = m
+            .get("tiles")
+            .and_then(|v| v.as_arr())
+            .map(|rows| rows.iter().filter_map(|row| row.get("name").and_then(|v| v.as_str())).collect())
+            .unwrap_or_default();
+        for expected in ["interp", "layout", "shmem", "git", "debug"] {
+            assert!(names.contains(&expected), "manifest missing control plane {expected}: {names:?}");
+        }
     }
 }

@@ -1,0 +1,10 @@
+[package]
+name = "tile-framework"
+description = "A reusable tile/server framework: debug logging, editable page layouts, shmem storage with version tree, and git integration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[dependencies]
+tile-core = { path = "../tile-core" }

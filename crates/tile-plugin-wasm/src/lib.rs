@@ -129,12 +129,18 @@ pub extern "C" fn tile_free(pointer: *mut u8, len: usize) {
 mod tests {
     use super::*;
 
+    /// The ABI's result buffer is a `static mut` (single-threaded in wasm);
+    /// on the host test target these tests run in parallel threads, so they
+    /// must not publish/read/free it concurrently.
+    static ABI_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The ABI exercised in the order a host calls it: allocate, write,
     /// render, read the answer, free both. This runs on the host target, which
     /// is the same code the wasm module exports — the wasm build proves the
     /// target links; this proves the calls are right.
     #[test]
     fn renders_through_the_abi() {
+        let _guard = ABI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(tile_ping(), 1);
         let request = b"@startuml\nA -> B\n@enduml";
         let buffer = tile_alloc(request.len());
@@ -159,13 +165,14 @@ mod tests {
 
     #[test]
     fn publishes_the_manifest() {
+        let _guard = ABI_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         assert_eq!(tile_manifest(), 0);
         let pointer = tile_result_ptr();
         let length = tile_result_len();
         // SAFETY: the answer is the buffer `publish` leaked.
         let answer = unsafe { std::slice::from_raw_parts(pointer, length) };
         let answer = String::from_utf8_lossy(answer).into_owned();
-        assert!(answer.contains("\"count\":5"), "{answer}");
+        assert!(answer.contains("\"count\":10"), "{answer}");
         tile_free_result(pointer as *mut u8);
     }
 

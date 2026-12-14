@@ -78,6 +78,13 @@ name = "tile-ffi"
 version = "0.1.0"
 
 [[package]]
+name = "tile-framework"
+version = "0.1.0"
+dependencies = [
+ "tile-core",
+]
+
+[[package]]
 name = "tile-plugin-cdylib"
 version = "0.1.0"
 dependencies = [
@@ -96,6 +103,7 @@ name = "tile-server"
 version = "0.1.0"
 dependencies = [
  "tile-core",
+ "tile-framework",
 ]
 
 [[package]]
@@ -173,5 +181,6 @@ name = "zos-plugin"
 version = "0.1.0"
 dependencies = [
  "tile-core",
+ "tile-framework",
  "tile-server",
 ]

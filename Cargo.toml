@@ -9,6 +9,7 @@ members = [
     "crates/zos-plugin",
     "crates/tile-webapp",
     "crates/tile-cas",
+    "crates/tile-framework",
 ]
 
 [workspace.package]

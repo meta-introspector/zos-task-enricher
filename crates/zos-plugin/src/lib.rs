@@ -16,6 +16,15 @@ use std::io::Read;
 use tile_core::json::Json;
 use tile_core::tiles;
 
+// Debug logging, enabled by the `ZOS_DEBUG` environment variable.
+macro_rules! debug_log {
+    ($($arg:tt)*) => {{
+        if std::env::var("ZOS_DEBUG").is_ok() {
+            eprintln!("[ZOS DEBUG] {}", format_args!($($arg)*));
+        }
+    }};
+}
+
 pub trait ZosPlugin: Send + Sync {
     fn name(&self) -> &'static str;
     fn version(&self) -> &'static str;
@@ -53,8 +62,11 @@ pub fn verb_table(plugin: &dyn ZosPlugin) -> Json {
     ])
 }
 
-/// The tile plugin itself. Five verbs, and `serve` is the only one that keeps
-/// running.
+/// The tile plugin itself: the tile verbs (`list`, `render`, `status`,
+/// `serve`, `p2p`) plus every tile-framework function surfaced as a verb
+/// (`js`, `lisp`, `prolog`, `interp`, `layout`, `shmem`, `git`, `debug`),
+/// each backed by a tile control plane in tile-server. `serve` is the only
+/// verb that keeps running.
 pub struct TilePlugin;
 
 impl ZosPlugin for TilePlugin {
@@ -67,10 +79,14 @@ impl ZosPlugin for TilePlugin {
     }
 
     fn commands(&self) -> Vec<&'static str> {
-        vec!["list", "render", "status", "serve", "p2p"]
+        vec![
+            "list", "render", "status", "serve", "p2p", "js", "lisp", "prolog", "interp",
+            "layout", "shmem", "git", "debug",
+        ]
     }
 
     fn execute(&self, command: &str, args: Vec<String>) -> Result<Json, String> {
+        debug_log!("execute: command={} args={:?}", command, args);
         match command {
             "list" => Ok(tiles::manifest()),
             "render" => render(args),
@@ -82,6 +98,17 @@ impl ZosPlugin for TilePlugin {
             ])),
             "serve" => serve(args),
             "p2p" => Ok(p2p(args)),
+            // Every tile-framework function, surfaced as a verb. The tile
+            // control planes in tile-server (`/plugin/interp` etc.) run the
+            // same helpers' framework calls from the browser side.
+            "js" => interp_cmd(tile_framework::Lang::Js, args),
+            "lisp" => interp_cmd(tile_framework::Lang::Lisp, args),
+            "prolog" => interp_cmd(tile_framework::Lang::Prolog, args),
+            "interp" => interp_any(args),
+            "layout" => layout_cmd(args),
+            "shmem" => shmem_cmd(args),
+            "git" => git_cmd(args),
+            "debug" => debug_cmd(args),
             other => Err(format!(
                 "unknown command: {other} (known: {})",
                 self.commands().join(", ")
@@ -93,6 +120,7 @@ impl ZosPlugin for TilePlugin {
 /// `render <tile> [--base-path P] [--title T] [FILE|-]` — the fragment on
 /// stdout, the same bytes `POST /tiles/<name>` returns.
 pub fn render(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("render: args={:?}", args);
     let mut name: Option<String> = None;
     let mut base_path = String::new();
     let mut title = String::new();
@@ -232,4 +260,299 @@ fn flags(args: &[String]) -> HashMap<String, String> {
         i += 1;
     }
     map
+}
+
+// --- tile-framework verbs -------------------------------------------------
+// Every function in tile-framework is surfaced here as a zos verb, and the
+// same calls back the tile control planes (`/plugin/interp`, `/plugin/layout`,
+// `/plugin/shmem`, `/plugin/git`, `/plugin/debug`) in tile-server.
+
+/// Positional args: everything that is not a `--flag`.
+fn positional(args: &[String]) -> Vec<String> {
+    args.iter()
+        .filter(|arg| !arg.starts_with("--"))
+        .cloned()
+        .collect()
+}
+
+/// The source text for an interp/layout/shmem verb: `--source TEXT`, else
+/// `--file PATH`, else stdin when a bare `-` is present, else the
+/// positional args joined with spaces.
+fn source_from(args: &[String], flags: &HashMap<String, String>) -> Result<String, String> {
+    if let Some(source) = flags.get("source") {
+        return Ok(source.clone());
+    }
+    if let Some(path) = flags.get("file") {
+        return std::fs::read_to_string(path).map_err(|e| format!("{path}: {e}"));
+    }
+    let pos = positional(args);
+    if pos.iter().any(|arg| arg == "-") {
+        let mut text = String::new();
+        std::io::stdin()
+            .read_to_string(&mut text)
+            .map_err(|e| format!("stdin: {e}"))?;
+        return Ok(text);
+    }
+    Ok(pos.join(" "))
+}
+
+fn interp_cmd(lang: tile_framework::Lang, args: Vec<String>) -> Result<Json, String> {
+    debug_log!("interp: lang={} args={:?}", lang.name(), args);
+    let flags = flags(&args);
+    let source = source_from(&args, &flags)?;
+    if source.trim().is_empty() {
+        return Err(format!(
+            "usage: {} <source...> | --source TEXT | --file PATH | - (stdin)",
+            lang.name()
+        ));
+    }
+    let result = tile_framework::eval_inline(lang, &source)?;
+    Ok(Json::obj([
+        ("lang", Json::str(lang.name())),
+        ("result", Json::str(result)),
+        ("source_len", Json::Num(source.len() as f64)),
+    ]))
+}
+
+/// `interp [--lang js|lisp|prolog] <source...>` / `interp <lang> <source...>`
+fn interp_any(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("interp_any: args={:?}", args);
+    let flags = flags(&args);
+    let mut rest = args.clone();
+    let lang_name = flags
+        .get("lang")
+        .cloned()
+        .or_else(|| {
+            let pos = positional(&args);
+            pos.first()
+                .filter(|word| matches!(word.as_str(), "js" | "javascript" | "lisp" | "prolog"))
+                .cloned()
+        })
+        .unwrap_or_else(|| "js".to_string());
+    // Drop the lang word from the positional source, if it was given that way.
+    if let Some(index) = rest.iter().position(|arg| arg == &lang_name) {
+        rest.remove(index);
+    }
+    let lang = match lang_name.as_str() {
+        "js" | "javascript" => tile_framework::Lang::Js,
+        "lisp" => tile_framework::Lang::Lisp,
+        "prolog" => tile_framework::Lang::Prolog,
+        other => return Err(format!("unknown lang: {other} (known: js, lisp, prolog)")),
+    };
+    interp_cmd(lang, rest)
+}
+
+/// `layout show|default|slots|render|save [name] [json]` — the editable
+/// page-layout control plane (tile-framework `layout`).
+fn layout_cmd(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("layout: args={:?}", args);
+    let flags = flags(&args);
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("show");
+    let config = tile_framework::LayoutConfig::default();
+    match sub {
+        "show" | "default" => {
+            let layout = if sub == "default" {
+                config.default_layout.clone()
+            } else {
+                let name = pos.get(1).map(String::as_str).unwrap_or("dashboard");
+                tile_framework::load_layout(&config, name)
+            };
+            Ok(Json::obj([("layout", layout.to_json())]))
+        }
+        "slots" => {
+            let rows: Vec<Json> = config
+                .default_layout
+                .slots
+                .iter()
+                .map(|slot| {
+                    Json::obj([
+                        ("name", Json::str(slot.name.clone())),
+                        ("title", Json::str(slot.title.clone())),
+                        ("tile", Json::str(slot.tile.clone())),
+                        ("editable", Json::Bool(slot.editable)),
+                    ])
+                })
+                .collect();
+            Ok(Json::obj([("slots", Json::arr(rows))]))
+        }
+        "render" => {
+            let name = pos.get(1).map(String::as_str).unwrap_or("dashboard");
+            let layout = tile_framework::load_layout(&config, name);
+            let mut fragments = std::collections::BTreeMap::new();
+            for slot in &layout.slots {
+                let html = tile_core::render_named(&slot.tile, "", &slot.title, "/plugin/control")
+                    .and_then(|value| value.get("html").and_then(Json::as_str).map(str::to_string))
+                    .unwrap_or_default();
+                fragments.insert(slot.name.clone(), html);
+            }
+            Ok(Json::obj([
+                ("layout", Json::str(name)),
+                ("html", Json::Str(layout.render(&fragments))),
+            ]))
+        }
+        "save" => {
+            let name = pos
+                .get(1)
+                .cloned()
+                .ok_or("usage: layout save <name> <json...> | --source JSON")?;
+            let source = if let Some(src) = flags.get("source") {
+                src.clone()
+            } else {
+                pos[2..].join(" ")
+            };
+            let parsed = tile_core::json::parse(&source)
+                .map_err(|error| format!("layout is not JSON: {error}"))?;
+            let layout = tile_framework::Layout::from_json(&parsed)
+                .ok_or("layout JSON needs title, base_path and slots")?;
+            let slots = layout.slots.len();
+            tile_framework::save_layout(&config, &name, &layout)
+                .map_err(|error| format!("save layout {name}: {error}"))?;
+            Ok(Json::obj([
+                ("saved", Json::str(name)),
+                ("slots", Json::Num(slots as f64)),
+            ]))
+        }
+        other => Err(format!(
+            "unknown layout subcommand: {other} (known: show, default, slots, render, save)"
+        )),
+    }
+}
+
+/// `shmem edit <cid> <content...>` / `shmem tree <cid> <v1> [v2...]` — the
+/// shmem control plane. A one-shot CLI process has no shared store to keep,
+/// so each call builds its object (and, for `tree`, its whole version
+/// history) in-process and reports the resulting version tree; the
+/// tile-server control plane keeps the persistent store (`State.shmem`).
+fn shmem_cmd(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("shmem: args={:?}", args);
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("edit");
+    match sub {
+        "edit" => {
+            let cid = pos
+                .get(1)
+                .cloned()
+                .ok_or("usage: shmem edit <cid> <content...>")?;
+            let content = pos[2..].join(" ");
+            if content.is_empty() {
+                return Err("usage: shmem edit <cid> <content...>".to_string());
+            }
+            let mut objects = Vec::new();
+            let version = tile_framework::shmem_edit(&mut objects, &cid, content.as_bytes().to_vec());
+            Ok(Json::obj([
+                ("cid", Json::str(cid)),
+                ("version", Json::Num(version as f64)),
+                ("versions", Json::Num(objects[0].version_tree.nodes.len() as f64)),
+                ("content", Json::str(content)),
+            ]))
+        }
+        "tree" => {
+            let cid = pos
+                .get(1)
+                .cloned()
+                .ok_or("usage: shmem tree <cid> <v1> [v2...]")?;
+            if pos.len() < 3 {
+                return Err("usage: shmem tree <cid> <v1> [v2...]".to_string());
+            }
+            let mut objects = Vec::new();
+            for text in &pos[2..] {
+                tile_framework::shmem_edit(&mut objects, &cid, text.as_bytes().to_vec());
+            }
+            let tree = &objects[0].version_tree;
+            let nodes: Vec<Json> = tree
+                .nodes
+                .iter()
+                .map(|node| {
+                    Json::obj([
+                        ("id", Json::Num(node.id as f64)),
+                        (
+                            "parent_id",
+                            match node.parent_id {
+                                Some(parent) => Json::Num(parent as f64),
+                                None => Json::Null,
+                            },
+                        ),
+                        ("hash", Json::str(node.content_hash.clone())),
+                    ])
+                })
+                .collect();
+            Ok(Json::obj([
+                ("cid", Json::str(cid)),
+                ("head", Json::Num(tree.head as f64)),
+                ("nodes", Json::arr(nodes)),
+            ]))
+        }
+        other => Err(format!(
+            "unknown shmem subcommand: {other} (known: edit, tree)"
+        )),
+    }
+}
+
+/// `git head|latest <path>|connect <post> <commit>` — the git control plane:
+/// posts connected to the commits and code they came from.
+fn git_cmd(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("git: args={:?}", args);
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("head");
+    match sub {
+        "connect" => {
+            let post = pos
+                .get(1)
+                .cloned()
+                .ok_or("usage: git connect <post> <commit>")?;
+            let commit = pos
+                .get(2)
+                .cloned()
+                .ok_or("usage: git connect <post> <commit>")?;
+            let git_ref = tile_framework::connect_post_to_commit(&post, &commit);
+            Ok(Json::obj([
+                ("post", Json::str(post)),
+                ("commit", Json::str(git_ref.as_str())),
+                ("is_sha", Json::Bool(git_ref.is_sha())),
+            ]))
+        }
+        "latest" => {
+            let path = pos.get(1).map(String::as_str).unwrap_or(".");
+            let commit = tile_framework::latest_commit(path)
+                .map(|git_ref| Json::str(git_ref.as_str().to_string()))
+                .unwrap_or(Json::Null);
+            Ok(Json::obj([
+                ("path", Json::str(path)),
+                ("commit", commit),
+            ]))
+        }
+        "head" => {
+            let commit = tile_framework::git_commit()
+                .map(|git_ref| Json::str(git_ref.as_str().to_string()))
+                .unwrap_or(Json::Null);
+            Ok(Json::obj([("commit", commit)]))
+        }
+        other => Err(format!(
+            "unknown git subcommand: {other} (known: head, latest, connect)"
+        )),
+    }
+}
+
+/// `debug status|on|off` — the debug-logging control plane.
+fn debug_cmd(args: Vec<String>) -> Result<Json, String> {
+    debug_log!("debug: args={:?}", args);
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("status");
+    match sub {
+        "on" => std::env::set_var("TILE_DEBUG", "1"),
+        "off" => std::env::remove_var("TILE_DEBUG"),
+        "status" => {}
+        other => {
+            return Err(format!(
+                "unknown debug subcommand: {other} (known: status, on, off)"
+            ))
+        }
+    }
+    Ok(Json::obj([
+        ("TILE_DEBUG", Json::Bool(std::env::var("TILE_DEBUG").is_ok())),
+        ("TILE_CORE_DEBUG", Json::Bool(std::env::var("TILE_CORE_DEBUG").is_ok())),
+        ("ZOS_DEBUG", Json::Bool(std::env::var("ZOS_DEBUG").is_ok())),
+        ("framework_debug", Json::Bool(tile_framework::debug::debug_enabled())),
+    ]))
 }

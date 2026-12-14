@@ -63,7 +63,9 @@ Routes
   GET  /api/zos/verbs          the ZOS verb table for this plugin
   GET  /tiles                  index page
   GET|POST /tiles/<name>       the fragment, body from the request or ?body=
-  GET|POST /plugin/<name>[/<id>]  the action a fragment's button posts
+  GET|POST /plugin/<name>[/<id>]  the action a fragment's button posts;
+                                  interp/layout/shmem/git/debug are control planes
+  POST /interp?lang=js|lisp|prolog  run inlined code (body = source)
   GET|POST /tile/<name>/<path> the kant-tile/1 mount (builtin provider)
   GET  /p2p/peers              the peer table
   POST /p2p/peers              add a peer

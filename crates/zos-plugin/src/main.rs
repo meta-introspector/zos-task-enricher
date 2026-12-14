@@ -34,4 +34,12 @@ zos-plugin — the tile plugin under the ZOS verb contract
   zos-plugin status                  what this plugin is
   zos-plugin serve [--bind ADDR] [--port N] [--peers URL,URL] [--blocks DIR]
   zos-plugin p2p [--peers URL,URL]   the peer table and the block routes
+  zos-plugin js|lisp|prolog <source...>  run inlined code in the framework interpreters
+  zos-plugin interp [--lang js|lisp|prolog] <source...>
+  zos-plugin layout show|default|slots|render|save [name] [json]
+  zos-plugin shmem edit <cid> <content...> | tree <cid> <v1> [v2...]
+  zos-plugin git head|latest <path>|connect <post> <commit>
+  zos-plugin debug status|on|off
+  zos-plugin document [flags]       task-enricher document (dry-run by default? no, pass flags)
+  zos-plugin enrich [flags]        task-enricher enrich
   zos-plugin --verbs                 the registry table zos_server --list reads";
