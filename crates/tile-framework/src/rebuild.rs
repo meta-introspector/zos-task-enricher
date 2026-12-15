@@ -100,7 +100,7 @@ pub fn zos_server_dir() -> PathBuf {
         .unwrap_or_else(|_| home_dir().join("zos-server"))
 }
 
-fn spool_dir() -> PathBuf {
+pub(crate) fn spool_dir() -> PathBuf {
     std::env::var("ZOS_SPOOL")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("/mnt/data3/pastebin-spool-v2"))
@@ -146,7 +146,7 @@ pub fn paste_get(id: &str) -> Option<String> {
     if rc == 0 { Some(out) } else { None }
 }
 
-fn spool_read(id: &str) -> Option<Vec<u8>> {
+pub(crate) fn spool_read(id: &str) -> Option<Vec<u8>> {
     for ext in [".txt", ".so", ""] {
         let p = spool_dir().join(format!("{id}{ext}"));
         if let Ok(bytes) = fs::read(&p) {
@@ -158,7 +158,7 @@ fn spool_read(id: &str) -> Option<Vec<u8>> {
 
 /// Spool files carry a paste header block before the body, and the stored
 /// page appends an HTML sheaf footer; the body proper is between them.
-fn spool_text_body(raw: &[u8]) -> String {
+pub(crate) fn spool_text_body(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw).into_owned();
     let body = match text.find("\n\n") {
         Some(i) if !text.trim_start().starts_with('{') => text[i + 2..].to_string(),

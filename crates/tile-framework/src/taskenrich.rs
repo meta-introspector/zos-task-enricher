@@ -365,6 +365,10 @@ pub struct DocumentOptions {
     pub description: Option<String>,
     pub keywords: Option<String>,
     pub reply_to: Option<String>,
+    /// Paste to aggregate into the webpage (tasks/code/chat refs).
+    pub paste: Option<String>,
+    /// Pattern paste id applied when merging into the pastebin.
+    pub pattern: Option<String>,
     pub publish: bool,
     pub zos: PathBuf,
 }
@@ -379,6 +383,8 @@ impl Default for DocumentOptions {
             description: None,
             keywords: None,
             reply_to: None,
+            paste: None,
+            pattern: None,
             publish: false,
             zos: PathBuf::from("zos"),
         }
@@ -439,6 +445,38 @@ pub fn document_task(opts: &DocumentOptions) -> Result<Json, String> {
             body.push_str("\n\n# Enrichment\n\n");
             body.push_str(&tail(&enrichment, 8000));
             body.push('\n');
+        }
+    }
+    if let Some(paste_id) = &opts.paste {
+        let mut mopts = crate::pasteagg::MergeOptions::default();
+        mopts.paste = paste_id.clone();
+        mopts.tasks_dir = opts.tasks_dir.clone();
+        match crate::pasteagg::aggregate_paste(&mopts) {
+            Ok(agg_json) => {
+                let agg = agg_json.get("aggregate").cloned().unwrap_or(Json::Null);
+                body.push_str("\n\n# Linked paste\n\n");
+                body.push_str(&format!("Source paste: `{paste_id}`"));
+                if let Some(pat) = &opts.pattern {
+                    body.push_str(&format!(" (pattern: `{pat}`)"));
+                }
+                body.push_str("\n");
+                for key in ["tasks", "code", "chat", "pastes"] {
+                    if let Some(Json::Arr(items)) = agg.get(key) {
+                        body.push_str(&format!("\n## {key}\n\n"));
+                        if items.is_empty() {
+                            body.push_str("- (none)\n");
+                        }
+                        for it in items {
+                            if let Some(s) = it.as_str() {
+                                body.push_str(&format!("- {s}\n"));
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                body.push_str(&format!("\n\n# Linked paste\n\nSource paste `{paste_id}` could not be aggregated: {e}\n"));
+            }
         }
     }
     let title = opts

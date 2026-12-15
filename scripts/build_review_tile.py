@@ -21,6 +21,7 @@ OUT = os.environ.get(
 BRANCHES = [
     ("feat/tile-framework", "main"),
     ("feat/tile-framework-rebuild-enrich", "feat/tile-framework"),
+    ("worktree/feat-rebuild-enrich", "feat/tile-framework-rebuild-enrich"),
 ]
 TEST_EVIDENCE = {
     "command": "nix develop -c cargo test --workspace --locked --offline",

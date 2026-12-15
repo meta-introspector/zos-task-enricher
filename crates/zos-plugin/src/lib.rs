@@ -81,7 +81,7 @@ impl ZosPlugin for TilePlugin {
     fn commands(&self) -> Vec<&'static str> {
         vec![
             "list", "render", "status", "serve", "p2p", "js", "lisp", "prolog", "interp",
-            "layout", "shmem", "git", "debug", "rebuild", "enrich", "document",
+            "layout", "shmem", "git", "debug", "rebuild", "enrich", "document", "paste",
         ]
     }
 
@@ -112,6 +112,7 @@ impl ZosPlugin for TilePlugin {
             "rebuild" => rebuild_cmd(args),
             "enrich" => enrich_cmd(args),
             "document" => document_cmd(args),
+            "paste" => paste_cmd(args),
             other => Err(format!(
                 "unknown command: {other} (known: {})",
                 self.commands().join(", ")
@@ -624,7 +625,8 @@ fn enrich_cmd(args: Vec<String>) -> Result<Json, String> {
 }
 
 /// `document [--task ID|--dir PATH] [--title T] [--description D]
-/// [--keywords K] [--reply-to ID] [--publish] [--tasks-dir PATH]`
+/// [--keywords K] [--reply-to ID] [--paste ID] [--pattern PID]
+/// [--publish] [--tasks-dir PATH]`
 ///
 /// Publish one task directory as a post (SYSTEM.md plus enrichment
 /// summary). Previewed by default; `--publish` posts it via `zos paste
@@ -641,6 +643,8 @@ fn document_cmd(args: Vec<String>) -> Result<Json, String> {
             "--description" if i + 1 < args.len() => { i += 1; opts.description = Some(args[i].clone()); }
             "--keywords" if i + 1 < args.len() => { i += 1; opts.keywords = Some(args[i].clone()); }
             "--reply-to" if i + 1 < args.len() => { i += 1; opts.reply_to = Some(args[i].clone()); }
+            "--paste" if i + 1 < args.len() => { i += 1; opts.paste = Some(args[i].clone()); }
+            "--pattern" if i + 1 < args.len() => { i += 1; opts.pattern = Some(args[i].clone()); }
             "--publish" => opts.publish = true,
             other if !other.starts_with("--") => opts.task = Some(other.to_string()),
             flag => return Err(format!("unknown flag: {flag}")),
@@ -649,6 +653,68 @@ fn document_cmd(args: Vec<String>) -> Result<Json, String> {
     }
     debug_log!("document: task={:?} dir={:?} publish={}", opts.task, opts.dir, opts.publish);
     tile_framework::document_task(&opts)
+}
+
+/// `paste aggregate <ID> [--tasks-dir P] [--spool P]` — tasks/code/chat/
+/// paste references of one paste, tasks resolved against the store.
+/// `paste merge <ID> [--pattern PID] [--param k=v]... [--publish]
+/// [--title T] [--tasks-dir P] [--spool P]` — merge with an enrichment
+/// pattern paste (params interactive, declared strictly), previewed
+/// unless `--publish`; result is a new paste (zos paste post).
+/// `paste pattern --name N --params a,b --template T|--template-file F
+/// [--spool P]` — store a pattern as a paste, returns its paste id.
+/// `paste guidance` — the SPARQL virtual-graph metadata guidance.
+fn paste_cmd(args: Vec<String>) -> Result<Json, String> {
+    let mut opts = tile_framework::MergeOptions::default();
+    let mut sub = String::new();
+    let mut pat_name: Option<String> = None;
+    let mut pat_params: Vec<String> = Vec::new();
+    let mut pat_template = String::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--tasks-dir" if i + 1 < args.len() => { i += 1; opts.tasks_dir = std::path::PathBuf::from(args[i].clone()); }
+            "--spool" if i + 1 < args.len() => { i += 1; opts.spool = Some(std::path::PathBuf::from(args[i].clone())); }
+            "--pattern" if i + 1 < args.len() => { i += 1; opts.pattern_paste = Some(args[i].clone()); }
+            "--title" if i + 1 < args.len() => { i += 1; opts.title = Some(args[i].clone()); }
+            "--param" if i + 1 < args.len() => {
+                i += 1;
+                let kv = args[i].clone();
+                match kv.split_once('=') {
+                    Some((k, v)) => { opts.params.insert(k.to_string(), v.to_string()); }
+                    None => return Err(format!("--param needs k=v: {kv}")),
+                }
+            }
+            "--publish" => opts.publish = true,
+            "--name" if i + 1 < args.len() => { i += 1; pat_name = Some(args[i].clone()); }
+            "--params" if i + 1 < args.len() => { i += 1; pat_params = args[i].split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(); }
+            "--template" if i + 1 < args.len() => { i += 1; pat_template = args[i].clone(); }
+            "--template-file" if i + 1 < args.len() => { i += 1; pat_template = std::fs::read_to_string(&args[i]).map_err(|e| format!("read {}: {e}", args[i]))?; }
+            other if !other.starts_with("--") && sub.is_empty() => sub = other.to_string(),
+            other if !other.starts_with("--") && opts.paste.is_empty() => opts.paste = other.to_string(),
+            flag => return Err(format!("unknown flag: {flag}")),
+        }
+        i += 1;
+    }
+    debug_log!("paste: sub={} paste={} pattern={:?} publish={}", sub, opts.paste, opts.pattern_paste, opts.publish);
+    match sub.as_str() {
+        "aggregate" => {
+            if opts.paste.is_empty() { return Err("paste aggregate needs <ID>".to_string()); }
+            tile_framework::aggregate_paste(&opts)
+        }
+        "merge" => {
+            if opts.paste.is_empty() { return Err("paste merge needs <ID>".to_string()); }
+            tile_framework::merge_paste(&opts)
+        }
+        "guidance" => Ok(tile_framework::sparql_guidance()),
+        "pattern" => {
+            let name = pat_name.ok_or_else(|| "paste pattern needs --name".to_string())?;
+            let spool = opts.spool.clone().unwrap_or_else(|| std::env::var("ZOS_SPOOL").map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("/mnt/data3/pastebin-spool-v2")));
+            let id = tile_framework::write_pattern_paste(&name, &pat_params, &pat_template, &spool)?;
+            Ok(Json::obj([("pattern_paste", Json::str(id)), ("name", Json::str(name))]))
+        }
+        other => Err(format!("unknown paste subcommand: {other} (known: aggregate, merge, pattern, guidance)")),
+    }
 }
 
 fn rebuild_cmd(args: Vec<String>) -> Result<Json, String> {

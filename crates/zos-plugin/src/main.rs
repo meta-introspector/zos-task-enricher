@@ -48,6 +48,13 @@ zos-plugin — the tile plugin under the ZOS verb contract
              enrich one task or post (or all tasks) via task-enricher, phase-selected;
              `enrich list [--task ID]` lists tasks, `enrich phases` lists phases
   zos-plugin document [--task ID|--dir PATH] [--title T] [--description D]
-             [--keywords K] [--reply-to ID] [--publish]
-             publish one task as a post (previewed unless --publish)
+             [--keywords K] [--reply-to ID] [--paste ID] [--pattern PID] [--publish]
+             publish one task as a post (previewed unless --publish);
+             --paste aggregates that paste's tasks/code/chat into the page
+  zos-plugin paste aggregate <ID>    tasks/code/chat/paste refs of one paste
+  zos-plugin paste merge <ID> [--pattern PID] [--param k=v]... [--publish]
+             merge a paste with an enrichment pattern paste into a new paste
+  zos-plugin paste pattern --name N --params a,b --template T|--template-file F
+             store an enrichment pattern as a paste (returns its paste id)
+  zos-plugin paste guidance          SPARQL virtual-graph metadata guidance
   zos-plugin --verbs                 the registry table zos_server --list reads";

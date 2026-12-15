@@ -594,6 +594,8 @@ mod tests {
         assert!(page.contains("/base/plugin/tasks"), "page posts to the tasks endpoint");
         assert!(page.contains("enrichTask"), "page carries per-task enrich controls");
         assert!(page.contains("docTask"), "page carries per-task document controls");
+        assert!(page.contains("mergePaste"), "page carries paste merge controls");
+        assert!(page.contains("pasteGuidance"), "page carries SPARQL guidance control");
         for phase in tile_framework::taskenrich::PHASES {
             assert!(page.contains(phase), "page offers phase {phase}");
         }
@@ -863,13 +865,66 @@ fn tasks_control(request: &Request, action: &str, payload: &json::Json) -> Respo
             opts.description = payload_str(payload, request, "description");
             opts.keywords = payload_str(payload, request, "keywords");
             opts.reply_to = payload_str(payload, request, "reply_to");
+            opts.paste = payload_str(payload, request, "paste");
+            opts.pattern = payload_str(payload, request, "pattern");
             opts.publish = matches!(payload.get("publish"), Some(json::Json::Bool(true)));
             match tile_framework::document_task(&opts) {
                 Ok(v) => Response::json(200, v),
                 Err(e) => tasks_error(500, e),
             }
         }
-        _ => tasks_error(400, format!("unknown tasks action: {action} (known: list, status, enrich, document)")),
+        "aggregate" => {
+            let Some(paste) = payload_str(payload, request, "paste") else {
+                return tasks_error(400, "aggregate needs paste".to_string());
+            };
+            let mut opts = tile_framework::MergeOptions::default();
+            opts.paste = paste;
+            opts.tasks_dir = tasks_dir;
+            opts.spool = payload_str(payload, request, "spool").map(PathBuf::from);
+            match tile_framework::aggregate_paste(&opts) {
+                Ok(v) => Response::json(200, v),
+                Err(e) => tasks_error(400, e),
+            }
+        }
+        "merge" => {
+            let Some(paste) = payload_str(payload, request, "paste") else {
+                return tasks_error(400, "merge needs paste".to_string());
+            };
+            let mut opts = tile_framework::MergeOptions::default();
+            opts.paste = paste;
+            opts.pattern_paste = payload_str(payload, request, "pattern");
+            opts.title = payload_str(payload, request, "title");
+            opts.tasks_dir = tasks_dir;
+            opts.spool = payload_str(payload, request, "spool").map(PathBuf::from);
+            opts.publish = matches!(payload.get("publish"), Some(json::Json::Bool(true)));
+            if let Some(json::Json::Obj(params)) = payload.get("params") {
+                for (k, v) in params {
+                    if let Some(s) = v.as_str() {
+                        opts.params.insert(k.clone(), s.to_string());
+                    }
+                }
+            }
+            match tile_framework::merge_paste(&opts) {
+                Ok(v) => Response::json(200, v),
+                Err(e) => tasks_error(400, e),
+            }
+        }
+        "guidance" => Response::json(200, tile_framework::sparql_guidance()),
+        "pattern" => {
+            let Some(name) = payload_str(payload, request, "name") else {
+                return tasks_error(400, "pattern needs name".to_string());
+            };
+            let template = payload_str(payload, request, "template").unwrap_or_default();
+            let params_csv = payload_str(payload, request, "params").unwrap_or_default();
+            let params: Vec<String> = params_csv.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect();
+            let spool = payload_str(payload, request, "spool").map(PathBuf::from)
+                .unwrap_or_else(|| std::env::var("ZOS_SPOOL").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/mnt/data3/pastebin-spool-v2")));
+            match tile_framework::write_pattern_paste(&name, &params, &template, &spool) {
+                Ok(id) => Response::json(200, json::Json::obj([("tile", json::Json::str("tasks")), ("pattern_paste", json::Json::str(id))])),
+                Err(e) => tasks_error(500, e),
+            }
+        }
+        _ => tasks_error(400, format!("unknown tasks action: {action} (known: list, status, enrich, document, aggregate, merge, guidance, pattern)")),
     }
 }
 
@@ -961,7 +1016,9 @@ fn tasks_page(base: &str) -> String {
     page.push_str(&format!("<p>Tasks dir: <code>{}</code> — {} tasks. Phases: {}</p>\n", tiles::html_escape(&tasks_dir.display().to_string()), tasks.len(), checks));
     page.push_str("<table><tr><th>Task</th><th>Priority</th><th>Area</th><th>Enrichment</th><th>Actions</th></tr>\n");
     page.push_str(&rows);
-    page.push_str("</table>\n<pre id=\"out\" aria-live=\"polite\"></pre>\n");
+    page.push_str("</table>\n");
+    page.push_str("<h2>Paste merge</h2><p>Paste ID: <input id=\"paste-id\" size=\"28\"> Pattern paste: <input id=\"paste-pattern\" size=\"28\"> Params (JSON): <input id=\"paste-params\" size=\"34\" value=\"{}\"> <button type=\"button\" onclick=\"aggregatePaste()\">Aggregate</button> <button type=\"button\" onclick=\"mergePaste()\">Merge into pastebin</button> <button type=\"button\" onclick=\"pasteGuidance()\">SPARQL guidance</button></p><p>Patterns are pastes: store one via the <code>pattern</code> action, then merge any paste with it interactively.</p>\n");
+    page.push_str("<pre id=\"out\" aria-live=\"polite\"></pre>\n");
     page.push_str("<script>\n");
     page.push_str(&format!("var ENDPOINT = '{}';\n", endpoint));
     page.push_str(concat!(
@@ -970,7 +1027,12 @@ fn tasks_page(base: &str) -> String {
         "function show(v){document.getElementById('out').textContent=JSON.stringify(v,null,2);}\n",
         "function pollStatus(id,tries){post({action:'status',task:id}).then(function(v){var c=document.getElementById('st-'+id);if(c)c.textContent=v.enriched?'enriched':'pending';show(v);if(!v.enriched&&tries>0)setTimeout(function(){pollStatus(id,tries-1);},5000);});}\n",
         "function enrichTask(id){show({enriching:id,phases:selectedPhases()});post({action:'enrich',task:id,phases:selectedPhases()}).then(function(v){show(v);pollStatus(id,36);});}\n",
-        "function docTask(id){post({action:'document',task:id}).then(show);}\n"
+        "function docTask(id){post({action:'document',task:id}).then(show);}\n",
+        "function pasteId(){return document.getElementById('paste-id').value;}\n",
+        "function pasteParams(){try{return JSON.parse(document.getElementById('paste-params').value||'{}');}catch(e){return {};}}\n",
+        "function aggregatePaste(){post({action:'aggregate',paste:pasteId()}).then(show);}\n",
+        "function mergePaste(){post({action:'merge',paste:pasteId(),pattern:document.getElementById('paste-pattern').value||null,params:pasteParams()}).then(show);}\n",
+        "function pasteGuidance(){post({action:'guidance'}).then(show);}\n"
     ));
     page.push_str("</script>\n</body></html>\n");
     page
