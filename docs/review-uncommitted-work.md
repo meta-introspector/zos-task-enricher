@@ -187,3 +187,38 @@ git diff --stat main..feat/tile-framework        # branch A: 21 files
 nix develop -c cargo test --workspace --locked --offline
 python3 scripts/build_review_tile.py
 ```
+
+---
+
+## Addendum: paste aggregates + patterns (worktree branch)
+
+`worktree/feat-rebuild-enrich` (`dcf6a94`, atop `5ab2907`) implements
+"update all task webpages, merge them into the pastebin":
+
+- **Paste = aggregate.** `tile_framework::pasteagg::extract_aggregate` pulls
+  task ids, code paths, chat/session refs and paste ids out of a paste body
+  (explicit `Tasks:`/`Code:`/`Chat:`/`Paste:` lines, `[[task:…]]` wikilinks,
+  known task ids, code paths that exist on disk, spool-shaped paste ids);
+  `paste aggregate <ID>` / tasks action `aggregate` returns them with tasks
+  resolved against the store.
+- **Patterns are pastes.** `paste pattern --name N --params a,b
+  --template-file F` stores a pattern paste in the spool (returns its id);
+  `paste merge <ID> --pattern <PID> --param k=v…` applies it interactively
+  with strict declared params (`{{param}}` + `{{tasks}}`/`{{code}}`/
+  `{{chat}}`/`{{pastes}}`/`{{title}}`/`{{paste_id}}`/`{{body}}` builtins),
+  appends canonical Linked sections, and posts a new paste (`--publish`;
+  previewed otherwise).
+- **Task webpages merged into the pastebin.** `document --paste <ID>
+  [--pattern <PID>]` embeds the aggregate as a "Linked paste" section in
+  the task webpage; the tasks page gained a Paste merge panel
+  (aggregate/merge/guidance buttons + params JSON).
+- **SPARQL virtual-query guidance.** `guidance` (action/verb) documents the
+  virtual graph (`p:`/`t:`/`c:`/`x:`/`m:` prefixes, `p:containsTask` etc.,
+  six guidance queries, endpoint `http://127.0.0.1:8088/api/sparql` — the
+  tile-sparql-gui tile); every merged paste embeds the projected triples as
+  a JSON metadata block, so the graph is queryable without materializing
+  a triple store.
+
+Verified: `nix develop -c cargo test --workspace --locked --offline`
+→ 49 passed; end-to-end smoke (pattern store → aggregate → dry-run merge →
+document --paste) against a temp spool/tasks dir.

@@ -15,6 +15,7 @@ across crates or missing entirely.
 | `layout` | `Layout` / `LayoutSlot` / `LayoutConfig` — pages as editable configurations of tiles: render from fragments, JSON round-trip, `load_layout` / `save_layout` |
 | `shmem` | `ShmemObject` with a `VersionTree` (`add_version`), `shmem_edit` / `shmem_version` |
 | `rebuild` | Rebuild the zos system from its posts: re-evaluate evals, reconstruct + cargo-build missing plugin binaries from export source posts, verify post plugins, rebuild the mount table. Includes a self-contained SHA-256 (`sha256_hex`) |
+| `pasteagg` | Pastes as aggregates (tasks/code/chat/paste refs extracted from a paste body), enrichment patterns stored and shared as pastes (`{{param}}` + `{{tasks}}`/`{{code}}`/`{{chat}}`/`{{body}}` builtins, strict declared params), SPARQL virtual-graph metadata guidance (`p:`/`t:`/`c:`/`x:`/`m:`) with per-paste metadata blocks |
 | `taskenrich` | Phase-validated enrich/document over task directories (the 13 enrichment phases), post-backed tasks (`create_post_task`), `list_tasks` over `SYSTEM.md` headers |
 
 Only dependency: `tile-core` (path). Version/edition/license/authors are
@@ -26,7 +27,7 @@ The same framework functions are reached three ways:
 
 - **tile-server control planes** — `/plugin/interp|layout|shmem|git|debug|tasks`
   (browser side), plus `POST /interp?lang=js|lisp|prolog` (body = source).
-- **zos-plugin verbs** — `zos-plugin js|lisp|prolog|interp|layout|shmem|git|debug|rebuild|enrich|document`
+- **zos-plugin verbs** — `zos-plugin js|lisp|prolog|interp|layout|shmem|git|debug|rebuild|enrich|document|paste aggregate|merge|pattern|guidance`
   and the `--verbs` table `zos_server --list` reads.
 - **Direct Rust API** — everything above is re-exported from the crate root
   (`eval_inline`, `Layout`, `load_layout`, `shmem_edit`, `rebuild_evals`,
