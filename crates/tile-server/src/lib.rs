@@ -21,6 +21,7 @@ use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::fs;
 
 use tile_core::{detect_answer, json, tiles, PROTOCOL, VERSION};
 
@@ -156,8 +157,20 @@ fn route(request: &Request, state: &State) -> Response {
         ("GET", ["api", "tiles", name, "telemetry"]) => Response::json(200, tile_telemetry_summary(name)),
         ("GET", ["api", "telemetry"]) => Response::json(200, telemetry_aggregate()),
         ("GET", ["api", "zos", "verbs"]) => Response::json(200, zos_verbs()),
+        ("GET", ["api", "zos", "agent-logs"]) => agent_logs(request),
+        ("GET", ["api", "zos", "agent-logs"]) => agent_logs(request),
+        ("GET", ["api", "side-panel"]) => side_panel(request),
+        ("GET", ["api", "side-panel", section]) => side_panel_section(request, section),
         ("POST", ["interp"]) => interp_eval(request),
         ("GET", ["tiles"]) => Response::html(200, index_page()),
+        ("GET", ["actions"]) => {
+            let base = "/mnt/data3/kant/tile-actions";
+            if std::path::Path::new(base).exists() {
+                Response::html(200, actions_page(base.into()))
+            } else {
+                Response::html(200, format!("<!DOCTYPE html><html><body><h1>🔧 Tile Actions</h1><p>Queue directory not found: {}</p></body></html>", base))
+            }
+        }
         // `/app` gets a redirect, not the page: the app fetches the wasm module
         // relative to its own URL, and `/app` has no directory to resolve
         // against while `/app/` does.
@@ -179,7 +192,14 @@ fn route(request: &Request, state: &State) -> Response {
         ("POST", ["p2p", "peers"]) => state.p2p.add_peer(request),
         ("GET", ["p2p", "route", name]) => state.p2p.route(name),
         ("GET", ["p2p", "block", cid]) => state.p2p.get_block(cid),
+        // IPFS gateway path: /ipfs/{cid} serves the same block as /p2p/block/{cid}
+        // so standard IPFS gateways can use this host as their relay.
+        ("GET", ["ipfs", cid]) => state.p2p.get_block(cid),
         ("PUT", ["p2p", "block", cid]) => state.p2p.put_block(cid, request),
+        ("GET", ["rehost", cid]) => match tile_framework::rehost_system(cid, &format!("/tmp/rehost_{cid}")) {
+            Ok(manifest) => Response::json(200, manifest),
+            Err(e) => Response::json(404, tile_core::json::Json::str(&format!("rehost error: {e}"))),
+        },
         ("GET", []) => Response::html(200, index_page()),
         _ => Response::text(404, format!("no route: {} {}", request.method, request.path)),
     }
@@ -296,10 +316,44 @@ fn tile_names() -> Vec<&'static str> {
     tiles::TILES.iter().map(|t| t.name).collect()
 }
 
+
+
+/// GET /api/zos/agent-logs?task=<id>
+fn agent_logs(request: &Request) -> Response {
+    let task = request.query("task").unwrap_or_else(|| "global".to_string());
+    let _ = task;
+    let dirs = [
+        "/home/mdupont/projects/nora/logs",
+        "/home/mdupont/vendormod-split/tools/cargo-vendormod/logs",
+        "/home/mdupont/projects/tmux/logs",
+        "/home/mdupont/.pi/agent/sessions",
+        "/home/mdupont/.pi/agent/logs",
+        "/home/mdupont/.qoder/logs",
+        "/home/mdupont/.config/freebuff/logs",
+        "/home/mdupont/.codebuff",
+        "/home/mdupont/.claude",
+        "/home/mdupont/.claude/projects",
+        "/home/mdupont/.kilo",
+        "/home/mdupont/.aider",
+        "/home/mdupont/.gemini",
+        "/home/mdupont/.gemini/tmp",
+        "/home/mdupont/.local/share/kiro-chat-snapshot",
+        "/mnt/data1/.emacs.d.kiro/chats",
+        "/mnt/data1/.emacs.d.kiro/kiro.el/chats",
+    ];
+    let arr = json::Json::arr(dirs.iter().map(|d| json::Json::str(*d)).collect());
+    Response::json(200, json::Json::obj([
+        ("verb", json::Json::str("agent-logs")),
+        ("task", json::Json::str(task)),
+        ("dirs", arr),
+    ]))
+}
+
+
 /// The ZOS verb table, identical in shape to `~/zos-server`'s registry export,
 /// so this service describes itself without zos-server running.
 fn zos_verbs() -> json::Json {
-    let verbs: Vec<json::Json> = ["list", "render", "status", "serve", "p2p"]
+    let verbs: Vec<json::Json> = ["list", "render", "status", "serve", "p2p", "agent-logs"]
         .iter()
         .map(|command| {
             json::Json::obj([
@@ -716,15 +770,104 @@ fn index_page() -> String {
         r#"<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>tile-service</title>
 <style>body{{font-family:system-ui,sans-serif;background:#0d0d1a;color:#eee;max-width:900px;margin:40px auto;padding:0 16px}}
 td{{padding:6px 14px;border-bottom:1px solid #262633}}a{{color:#7ea6ff}}.api{{color:#8a8a9a;font-size:13px}}</style></head><body>
+<div id="side-panel"></div>
 <h1>🧩 tile-service</h1>
 <p>Every tile here is one fragment, served by the same <code>tile-core</code> that
 the <code>.so</code> and the wasm module load.</p>
 <table>{rows}</table>
 <p class="api"><a href="/app/">/app/</a> · <a href="/api/tiles">/api/tiles</a> ·
 <a href="/api/zos/verbs">/api/zos/verbs</a> · <a href="/health">/health</a> ·
-<a href="/p2p/peers">/p2p/peers</a> · <a href="/p2p/route/tiles">/p2p/route/tiles</a></p>
+<a href="/p2p/peers">/p2p/peers</a> · <a href="/p2p/route/tiles">/p2p/route/tiles</a>
+<a href="/actions">Actions</a>
+<script>fetch("/api/side-panel?page=index").then(r=>r.text()).then(d=>document.getElementById("side-panel").innerHTML=d)</script>
 </body></html>"#
     )
+}
+
+/// actions_page: render the tile-action queue page for a given base directory.
+fn actions_page(base: std::path::PathBuf) -> String {
+    let mut rows = String::new();
+    if let Ok(entries) = fs::read_dir(&base.join("queue")) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if !name.ends_with(".json") {
+                continue;
+            }
+            let Ok(text) = fs::read_to_string(&entry.path()) else { continue };
+            let Ok(v) = json::parse(&text) else { continue };
+            let id = v.get("id").and_then(json::Json::as_str).unwrap_or("").to_string();
+            let done_file = base.join("done").join(format!("{id}.json"));
+            if let Ok(result_text) = fs::read_to_string(&done_file) {
+                let Ok(result) = json::parse(&result_text) else { continue };
+                let status = result.get("status").and_then(json::Json::as_str).unwrap_or("done");
+                let output = result.get("output").and_then(json::Json::as_str).unwrap_or("");
+                rows.push_str(&format!("<tr><td>{id}</td><td>{status}</td><td>{output}</td></tr>\n", id = id, status = status, output = output));
+            } else {
+                let tile = v.get("tile").and_then(json::Json::as_str).unwrap_or("");
+                let action = v.get("action").and_then(json::Json::as_str).unwrap_or("");
+                let title = v.get("title").and_then(json::Json::as_str).unwrap_or("");
+                rows.push_str(&format!("<tr><td>{id}</td><td>queued</td><td>{tile}/{action} {title}</td></tr>\n", id = id, tile = tile, action = action, title = title));
+            }
+        }
+    }
+    let base_str = base.display().to_string();
+    format!(
+        r#"<!DOCTYPE html><html lang='en'><head><meta charset='utf-8'><title>Actions — tile-action queue</title><style>body{{font-family:system-ui,sans-serif;background:#0d0d1a;color:#eee;margin:40px auto;padding:0 16px}}table{{border-collapse:collapse}}td,th{{border:1px solid #262633}}a{{color:#7ea6ff}}</style></head><body><div id="side-panel"></div><h1>🔧 Tile Actions</h1><p>Tile action queue at <code>{base}</code> — pending requests and finished results.</p><table>{rows}</table><p><a href='/'>back to tile index</a></p>
+<script>fetch("/api/side-panel?page=actions").then(r=>r.text()).then(d=>document.getElementById("side-panel").innerHTML=d)</script>
+</body></html>"#,
+        base = base_str, rows = rows
+    )
+}
+
+/// The side panel: surfaces related content (GitHub code, tasks, skills,
+/// git history) for each page. Pages include a side panel div that fetches
+/// from /api/side-panel, which returns JSON sections.
+fn side_panel(request: &Request) -> Response {
+    let _ = request;
+    let panel = format!("<p>Side panel for page: index</p>");
+    Response::html(200, panel)
+}
+
+fn side_panel_section(request: &Request, section: &str) -> Response {
+    let page = request.query("page").unwrap_or_else(|| "index".to_string());
+    let _ = page;
+    let data = match section {
+        "github" => {
+            let out = std::process::Command::new("curl")
+                .args(["-s", "-m", "10"])
+                .arg(&format!("https://api.github.com/search/repositories?q={}", section))
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .unwrap_or_default();
+            out
+        }
+        "tasks" => {
+            // Use tile-framework task listing
+            let tasks_dir = tile_framework::default_tasks_dir();
+            let tasks = tile_framework::list_tasks(&tasks_dir, None);
+            let mut out = String::new();
+            for t in &tasks {
+                out.push_str(&format!("{} — {}\n", t.id, t.area));
+            }
+            out
+        }
+        "skills" => "No skills found".to_string(),
+        "git" => {
+            let out = std::process::Command::new("git")
+                .args(["-C", "/home/mdupont/projects/task-enricher", "log", "--oneline", "-n", "10"])
+                .output()
+                .ok()
+                .and_then(|o| String::from_utf8(o.stdout).ok())
+                .unwrap_or_default();
+            out
+        }
+        _ => "Unknown section".to_string(),
+    };
+    Response::json(200, json::Json::obj([
+        ("section", json::Json::str(section)),
+        ("data", json::Json::Str(data)),
+    ]))
 }
 
 /// The control planes behind the control-plane tiles (`interp`, `layout`,
@@ -957,6 +1100,8 @@ fn tasks_page(base: &str) -> String {
     let mut page = String::new();
     page.push_str("<!DOCTYPE html>\n<html><head><meta charset=\"utf-8\"><title>Tasks — task-enricher tile</title>");
     page.push_str("<style>body{font-family:system-ui,sans-serif;margin:2em}table{border-collapse:collapse}td,th{border:1px solid #999;padding:.3em .6em}pre{background:#111;color:#eee;padding:1em;overflow:auto}</style></head><body>\n");
+    page.push_str("<div id=\"side-panel\"></div>");
+    page.push_str("<script>fetch('/api/side-panel?page=tasks').then(r=>r.text()).then(d=>document.getElementById('side-panel').innerHTML=d)</script>");
     page.push_str("<h1>🧭 Tasks — task-enricher tile</h1>\n");
     page.push_str(&format!("<p>Tasks dir: <code>{}</code> — {} tasks. Phases: {}</p>\n", tiles::html_escape(&tasks_dir.display().to_string()), tasks.len(), checks));
     page.push_str("<table><tr><th>Task</th><th>Priority</th><th>Area</th><th>Enrichment</th><th>Actions</th></tr>\n");

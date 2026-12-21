@@ -158,7 +158,7 @@ fn spool_read(id: &str) -> Option<Vec<u8>> {
 
 /// Spool files carry a paste header block before the body, and the stored
 /// page appends an HTML sheaf footer; the body proper is between them.
-fn spool_text_body(raw: &[u8]) -> String {
+pub fn spool_text_body(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw).into_owned();
     let body = match text.find("\n\n") {
         Some(i) if !text.trim_start().starts_with('{') => text[i + 2..].to_string(),
@@ -555,6 +555,74 @@ pub fn rebuild_mounts() -> Json {
         tail.push('\n');
     }
     Json::obj([("rc", Json::Num(rc as f64)), ("tail", Json::str(trunc(tail.trim(), 2000)))])
+}
+
+/// Resolve an input string (paste id, CID, or prefix) to a known paste id
+/// by searching the spool files.
+fn resolve_id(input: &str) -> Result<String, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("usage: rehost <paste-id|CID>".to_string());
+    }
+    // Try as a paste id directly
+    if paste_get(input).is_some() {
+        return Ok(input.to_string());
+    }
+    // Search spool files for the input
+        let dir = spool_dir();
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with(&input) {
+                // Extract id (strip extension)
+                let id = name.split('.').next().unwrap_or(&name).to_string();
+                if paste_get(&id).is_some() {
+                    return Ok(id);
+                }
+            }
+        }
+    }
+    Err(format!("no paste found for {input}"))
+}
+
+/// Stage the system for root_id into out_dir: write the root post body
+/// into out_dir/system/{root}_post.md.
+fn stage_system(root_id: &str, out_dir: &Path) -> Result<Vec<String>, String> {
+    let mut files: Vec<String> = Vec::new();
+    let root = out_dir.join("system");
+    fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    if let Some(text) = paste_get(root_id) {
+        let body = spool_text_body(text.as_bytes());
+        let name = format!("{}_post.md", root_id.trim_start_matches("2026"));
+        fs::write(root.join(&name), &body).map_err(|e| e.to_string())?;
+        files.push(name);
+    }
+    Ok(files)
+}
+
+/// Rehost: reconstruct the full system from a paste/post.
+/// Given a paste id or CID, stage the root post body and any referenced
+/// blocks into out_dir/system/, returning a manifest with what was staged.
+pub fn rehost_system(input: &str, out_dir: &str) -> Result<Json, String> {
+    let input = input.trim();
+    if input.is_empty() {
+        return Err("usage: rehost <paste-id|CID> [--out DIR]".to_string());
+    }
+    // Resolve the input to a paste id
+    let id = resolve_id(input)?;
+    // Create output dir
+    let out = PathBuf::from(out_dir);
+    fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    // Stage
+    let staged = stage_system(&id, &out)?;
+    let notes = format!("Rehost of {id} — copy this directory to reproduce the system elsewhere");
+    Ok(Json::obj([
+        ("status", Json::str("rehosted")),
+        ("root", Json::str(id)),
+        ("out", Json::str(out_dir)),
+        ("staged_files", Json::arr(staged.iter().map(|f| Json::str(f)).collect())),
+        ("notes", Json::str(&notes)),
+    ]))
 }
 
 #[cfg(test)]

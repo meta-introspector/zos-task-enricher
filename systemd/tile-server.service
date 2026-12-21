@@ -1,0 +1,19 @@
+[Unit]
+Description=tile-server (task-enricher) — kant-tile/1 service; tile actions enqueue to the shared tile-action queue
+After=network-online.target tile-action-worker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdupont
+Environment=HOME=/home/mdupont
+Environment=PATH=/home/mdupont/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TILE_ACTION_DIR=/mnt/data3/kant/tile-actions
+ExecStart=/home/mdupont/projects/task-enricher/target/release/tile-server serve --bind 127.0.0.1 --port 8860
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

@@ -26,9 +26,9 @@ use std::time::{Duration, Instant};
 use tile_core::json::Json;
 
 /// Every enrichment source the binary's `--focus` accepts, in its order.
-pub const PHASES: [&str; 13] = [
+pub const PHASES: [&str; 14] = [
     "agent-logs", "git", "local", "shmem", "planner", "rag", "timeline", "oeis",
-    "wikipedia", "osm", "wikidata", "crossref", "tools",
+    "wikipedia", "osm", "wikidata", "crossref", "tools", "chat",
 ];
 
 /// The tasks directory: `ZOS_TASKS_DIR`, else `~/dotagents/tasks`.

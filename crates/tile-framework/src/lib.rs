@@ -10,6 +10,7 @@
 //! * git integration, connecting posts/pastes to their commits.
 //! * inlined-code interpreters (Prolog, Lisp, JS subset) for tile fragments.
 
+pub mod actionqueue;
 pub mod debug;
 pub mod git;
 pub mod interp;
@@ -18,12 +19,16 @@ pub mod rebuild;
 pub mod shmem;
 pub mod taskenrich;
 
+pub use actionqueue::{
+    ActionRequest, enqueue, execute_action, find_result_by_post, list_requests, queue_dir,
+    read_result, save_result, list_results,
+};
 pub use git::{GitRef, connect_post_to_commit, git_commit, latest_commit};
 pub use interp::{Lang, eval_inline};
 pub use layout::{Layout, LayoutConfig, load_layout, save_layout};
 pub use rebuild::{
-    rebuild_evals, rebuild_missing, rebuild_mounts, sha256_hex, verify_post_plugins,
-    zos_server_dir,
+    rebuild_evals, rebuild_missing, rebuild_mounts, rehost_system,
+    sha256_hex, spool_text_body, verify_post_plugins, zos_server_dir,
 };
 pub use shmem::{ShmemObject, VersionTree, shmem_edit, shmem_version};
 pub use taskenrich::{

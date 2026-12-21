@@ -1,0 +1,21 @@
+[Unit]
+Description=tile-action-worker — runs tile actions from posts (shared queue on /mnt/data3)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=mdupont
+Environment=HOME=/home/mdupont
+Environment=PATH=/nix/store/a23ansaycs37jdri0hdd35hhg9cmfn2s-minizinc-2.11.0/bin:/nix/store/fizxgwxkgrihjizrk5wfq82p587kfaih-openjdk-21.0.13.1+2/bin:/home/mdupont/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=TILE_ACTION_DIR=/mnt/data3/kant/tile-actions
+Environment=LEAN_BIN=/nix/store/85v4i6rxg8wbcak3sr8g9k8kbp3mx9wk-lean4-4.35.0/bin/lean
+Environment=TILE_GIT_REPO=/home/mdupont/projects/task-enricher
+ExecStart=/home/mdupont/projects/task-enricher/target/release/tile-worker
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

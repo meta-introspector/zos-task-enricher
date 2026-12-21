@@ -152,6 +152,18 @@ pub const TILES: &[TileSpec] = &[
         js: "connectGit",
     },
     TileSpec {
+        name: "forgejo",
+        icon: "🔧",
+        version: "0.1.0",
+        description: "Forgejo Git forge — issues, pull requests, repositories. Actions run as posts through the tile-action-worker service.",
+        mimes: &["application/vnd.tile.forgejo"],
+        extensions: &[".forgejo"],
+        prefixes: &["forgejo", "gitea"],
+        contains: &[],
+        action: "issues",
+        js: "forgejoTile",
+    },
+    TileSpec {
         name: "tasks",
         icon: "🧭",
         version: "0.1.0",
@@ -277,7 +289,26 @@ pub fn render_fragment(spec: &'static TileSpec, content: &str, title: &str, endp
       headers: {{ 'Content-Type': 'application/json' }},
       body: JSON.stringify(payload)
     }}).then(function (r) {{ return r.text(); }})
-      .then(function (t) {{ out.textContent = t; }})
+      .then(function (t) {{
+        out.textContent = t;
+        var parsed = null;
+        try {{ parsed = JSON.parse(t); }} catch (e) {{}}
+        if (parsed && parsed.status === 'queued' && parsed.action_id) {{
+          var tries = 0;
+          var poll = function () {{
+            fetch(tile.getAttribute('data-endpoint'), {{method: 'POST', headers: {{'Content-Type': 'application/json'}}, body: JSON.stringify({{action: 'result', title: tile.getAttribute('data-title') || '', content: '', id: parsed.action_id}})}})
+              .then(function (r2) {{ return r2.text(); }})
+              .then(function (t2) {{
+                out.textContent = t2;
+                var p2 = null;
+                try {{ p2 = JSON.parse(t2); }} catch (e2) {{}}
+                if (p2 && p2.status === 'pending' && tries < 90) {{ tries++; setTimeout(poll, 2000); }}
+              }})
+              .catch(function (e2) {{ out.textContent = '❌ ' + e2; }});
+          }};
+          setTimeout(poll, 2000);
+        }}
+      }})
       .catch(function (e) {{ out.textContent = '❌ ' + e; }})
       .then(function () {{ btn.disabled = false; }});
   }};
@@ -351,7 +382,7 @@ mod tests {
     fn manifest_names_every_tile() {
         let m = manifest();
         // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug).
-        assert_eq!(m.get("count").unwrap().as_f64(), Some(11.0));
+        assert_eq!(m.get("count").unwrap().as_f64(), Some(12.0));
         assert_eq!(m.get("protocol").unwrap().as_str(), Some("kant-tile/1"));
         let names: Vec<&str> = m
             .get("tiles")

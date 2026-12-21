@@ -17,3 +17,7 @@ path = "src/main.rs"
 [dependencies]
 tile-core = { path = "../tile-core" }
 tile-framework = { path = "../tile-framework" }
+
+[[bin]]
+name = "tile-worker"
+path = "src/bin/tile-worker.rs"
