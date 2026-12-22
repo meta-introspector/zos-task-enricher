@@ -24,7 +24,7 @@ jobs:
           chmod +x sops
           sudo mv sops /usr/local/bin/
           # Install age (needed for decryption)
-          sudo apt-get update -qq && sudo apt-get install -y -qq age
+          sudo apt-get update -qq sudo apt-get update -qq && sudo apt-get install -y -qq agesudo apt-get update -qq && sudo apt-get install -y -qq age sudo apt-get install -y -qq age jq
 
       # -----------------------------------------------------------------
       # 2️⃣ Load the SOPS age key (private key) from a GitHub secret
