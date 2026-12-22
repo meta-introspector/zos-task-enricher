@@ -187,6 +187,20 @@ pub const TILES: &[TileSpec] = &[
         action: "status",
         js: "debugTile",
     },
+    // NixOS bootstrap tile: export a paste/spec as a NixOS configuration
+    // and build a bootstrap image from it (nixos-generators style).
+    TileSpec {
+        name: "nixos",
+        icon: "❄️",
+        version: "0.1.0",
+        description: "NixOS bootstrap image export: paste a spec or configuration.nix, render it into a flake + nixos-generators build and get a bootable image.",
+        mimes: &["application/nix", "text/x-nix"],
+        extensions: &[".nix", ".nixos"],
+        prefixes: &["{ config", "{ pkgs", "{ lib", "{ modules"],
+        contains: &["nixos", "nix-build", "boot.loader", "system.stateVersion"],
+        action: "bootstrap",
+        js: "bootstrapNixOS",
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static TileSpec> {
@@ -226,6 +240,7 @@ fn detect_inner(title: &str, mime: &str, content: &str) -> Option<&'static TileS
         return Some(t);
     }
 
+    // NixOS config detection: look for common Nix patterns in content.
     TILES
         .iter()
         .find(|t| t.contains.iter().any(|needle| content.contains(needle)))
@@ -381,16 +396,26 @@ mod tests {
     #[test]
     fn manifest_names_every_tile() {
         let m = manifest();
-        // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug).
-        assert_eq!(m.get("count").unwrap().as_f64(), Some(12.0));
+        // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug)
+        // + the nixos bootstrap tile.
+        assert_eq!(m.get("count").unwrap().as_f64(), Some(13.0));
         assert_eq!(m.get("protocol").unwrap().as_str(), Some("kant-tile/1"));
         let names: Vec<&str> = m
             .get("tiles")
             .and_then(|v| v.as_arr())
             .map(|rows| rows.iter().filter_map(|row| row.get("name").and_then(|v| v.as_str())).collect())
             .unwrap_or_default();
-        for expected in ["interp", "layout", "shmem", "git", "debug"] {
-            assert!(names.contains(&expected), "manifest missing control plane {expected}: {names:?}");
+        for expected in ["interp", "layout", "shmem", "git", "debug", "nixos"] {
+            assert!(names.contains(&expected), "manifest missing tile {expected}: {names:?}");
         }
+    }
+
+    #[test]
+    fn detects_nixos_configs() {
+        assert_eq!(detect("configuration.nix", "", "").unwrap().name, "nixos");
+        assert_eq!(
+            detect("spec", "", "{ config, pkgs, ... }: { system.stateVersion = \"24.11\"; }").unwrap().name,
+            "nixos"
+        );
     }
 }

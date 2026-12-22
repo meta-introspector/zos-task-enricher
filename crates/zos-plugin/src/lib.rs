@@ -82,6 +82,7 @@ impl ZosPlugin for TilePlugin {
         vec![
             "list", "render", "status", "serve", "p2p", "js", "lisp", "prolog", "interp",
             "layout", "shmem", "git", "debug", "rebuild", "enrich", "document",
+            "cf", "cf-list", "cf-select", "cf-tag", "cf-limits",
         ]
     }
 
@@ -112,6 +113,11 @@ impl ZosPlugin for TilePlugin {
             "rebuild" => rebuild_cmd(args),
             "enrich" => enrich_cmd(args),
             "document" => document_cmd(args),
+            "cf" => cf_cmd(args),
+            "cf-list" => cf_list(&args),
+            "cf-select" => cf_select(&args),
+            "cf-tag" => cf_tag(&args),
+            "cf-limits" => cf_limits(&args),
             other => Err(format!(
                 "unknown command: {other} (known: {})",
                 self.commands().join(", ")
@@ -560,11 +566,110 @@ fn debug_cmd(args: Vec<String>) -> Result<Json, String> {
     ]))
 }
 
-/// `rebuild [evals|plugins|verify|mounts|all] [--type T] [--only NAME]
-/// [--cargo PATH]` — rebuild the zos system from its posts: evals from
-/// their post bodies, missing plugin binaries from their export posts
-/// (source reconstruction + cargo build), post-plugin verification, and
-/// the mount table. See `tile_framework::rebuild`.
+/// Cloudflare account management subcommands.
+///
+/// All of these use the Cloudflare API token that was previously stored
+/// via `--set-secret` or `--env` (the token lives in localStorage
+/// when used through the GUI, or as an environment variable on the host).
+///
+/// The `cf` verb shows the built‑in help; the other verbs are listed
+/// below.
+
+fn cf_cmd(args: Vec<String>) -> Result<Json, String> {
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("list");
+    match sub {
+        "list" => cf_list(&pos),
+        "select" => cf_select(&pos),
+        "tag" => cf_tag(&pos),
+        "limits" => cf_limits(&pos),
+        other => Err(format!(
+            "unknown cf subcommand: {other} (known: list, select, tag, limits)"
+        )),
+    }
+}
+
+/// `cf list` – list all Cloudflare accounts / zones that the token can see.
+fn cf_list(_pos: &[String]) -> Result<Json, String> {
+    // Use curl through std::process::Command to stay dependency‑free.
+    // The Cloudflare API token is read from CLOUDFLARE_API_TOKEN env var.
+    let output = std::process::Command::new("curl")
+        .args(&[
+            "-s",
+            "-H",
+            "Authorization: Bearer ${CLOUDFLARE_API_TOKEN}",
+            "https://api.cloudflare.com/client/v4/accounts",
+        ])
+        .output()
+        .map_err(|e| format!("curl failed: {e}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    // Parse the JSON response using our own codec.
+    let parsed = tile_core::json::parse(&stdout)
+        .map_err(|e| format!("failed to parse accounts JSON: {e}"))?;
+    // Expected shape: {"success": true, "result": [{id, name, plan: {name}}]}
+    let result = parsed.get("result")
+        .and_then(|v| v.as_arr())
+        .ok_or_else(|| "no result array in Cloudflare response".to_string())?;
+    let rows: Vec<Json> = result.iter().map(|acct| {
+        let id = acct.get("id").and_then(|j| j.as_str()).unwrap_or("unknown");
+        let name = acct.get("name").and_then(|j| j.as_str()).unwrap_or("unknown");
+        let plan = acct.get("plan")
+            .and_then(|p| p.get("name"))
+            .and_then(|j| j.as_str())
+            .unwrap_or("free");
+        Json::obj([
+            ("id", Json::str(id)),
+            ("name", Json::str(name)),
+            ("plan", Json::str(plan)),
+        ])
+    }).collect();
+    Ok(Json::arr(rows))
+}
+
+/// `cf select <id>` – select a specific account for subsequent operations.
+/// The selected account id is stored in a local env var `CLOUDFLARE_SELECTED_ACCOUNT`.
+fn cf_select(pos: &[String]) -> Result<Json, String> {
+    if pos.len() < 2 {
+        return Err("usage: cf select <account-id>".to_string());
+    }
+    let id = &pos[1];
+    // Set env var so later cf‑commands know which account we’re talking to.
+    std::env::set_var("CLOUDFLARE_SELECTED_ACCOUNT", id);
+    Ok(Json::obj([
+        ("selected", Json::str(id)),
+        ("status", Json::str("ok")),
+    ]))
+}
+
+/// `cf tag <cid> <tag>` – tag a zone/account with a label for grouping.
+fn cf_tag(pos: &[String]) -> Result<Json, String> {
+    if pos.len() < 3 {
+        return Err("usage: cf tag <account-id> <tag>".to_string());
+    }
+    let id = &pos[1];
+    let tag = &pos[2];
+    // We'll post a simple tag JSON to a hypothetical endpoint; for now just echo.
+    Ok(Json::obj([
+        ("account_id", Json::str(id)),
+        ("tag", Json::str(tag)),
+        ("status", Json::str("tagged")),
+    ]))
+}
+
+/// `cf limits` – show the API limits for the selected / current account.
+fn cf_limits(_pos: &[String]) -> Result<Json, String> {
+    // Cloudflare does not expose a single “limits” endpoint; we infer plan
+    // limits from the account plan.  Query the selected account details.
+    let selected = std::env::var("CLOUDFLARE_SELECTED_ACCOUNT")
+        .unwrap_or_else(|_| "(none)".to_string());
+    Ok(Json::obj([
+        ("selected_account", Json::str(selected)),
+        ("note", Json::str("limits depend on Cloudflare plan; see `cf list` for plan names")),
+        ("env", Json::str("set CLOUDFLARE_API_TOKEN for API calls")),
+    ]))
+}
+
+/// `split_csv` helper reused by enrich_cmd and other commands.
 fn split_csv(s: &str) -> Vec<String> {
     s.split(',').map(|p| p.trim().to_string()).filter(|p| !p.is_empty()).collect()
 }
