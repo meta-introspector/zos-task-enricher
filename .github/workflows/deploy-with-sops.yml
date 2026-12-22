@@ -1,0 +1,96 @@
+name: Deploy to Cloudflare via SOPS Secrets
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      # --- Checkout source -------------------------------------------------
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      # -----------------------------------------------------------------
+      # 1️⃣ Install SOPS and age (used to decrypt secrets)
+      # -----------------------------------------------------------------
+      - name: Install sops and age
+        run: |
+          # Install sops (download binary)
+          SOPS_VERSION=3.9.0
+          curl -L -o sops https://github.com/getsops/sops/releases/download/v${SOPS_VERSION}/sops-v${SOPS_VERSION}.linux.amd64
+          chmod +x sops
+          sudo mv sops /usr/local/bin/
+          # Install age (needed for decryption)
+          sudo apt-get update -qq && sudo apt-get install -y -qq age
+
+      # -----------------------------------------------------------------
+      # 2️⃣ Load the SOPS age key (private key) from a GitHub secret
+      # -----------------------------------------------------------------
+      - name: Load SOPS age key
+        run: |
+          echo "${{ secrets.SOPS_AGE_KEY }}" > /tmp/age-key.txt
+          chmod 600 /tmp/age-key.txt
+
+      # -----------------------------------------------------------------
+      # 3️⃣ Retrieve the encrypted secrets file
+      #   • The file is expected to be available via an API endpoint.
+      #   • Adjust the URL and authentication method as needed.
+      # -----------------------------------------------------------------
+      - name: Fetch encrypted secrets file
+        env:
+          # If the API requires a token, provide it as a secret named SOPS_API_TOKEN
+          SOPS_API_TOKEN: ${{ secrets.SOPS_API_TOKEN }}
+        run: |
+          # Example: download the encrypted secrets file from a mirror API.
+          # Replace the URL and auth method with the real endpoint you use.
+          if [ -n "$SOPS_API_TOKEN" ]; then
+            curl -L -H "Authorization: Bearer $SOPS_API_TOKEN" \
+              -o /tmp/secrets.enc.json https://mirror.example.com/api/v1/secrets?service=cloudflare
+          else
+            # Fallback: assume the file is in the repo (or another local path)
+            cp ./secrets.enc.json /tmp/secrets.enc.json
+          fi
+
+      # -----------------------------------------------------------------
+      # 3️⃣ Decrypt the secrets with sops (using the age key)
+      # -----------------------------------------------------------------
+      - name: Decrypt secrets with sops
+        env:
+          SOPS_AGE_KEY_FILE: /tmp/age-key.txt   # path to the key file created above
+        run: |
+          sops --decrypt /tmp/secrets.enc.json > /tmp/sops.secrets.json
+
+      # -----------------------------------------------------------------
+      # 4️⃣ Export the decrypted secrets as environment variables
+      # -----------------------------------------------------------------
+      - name: Export decrypted secrets as env vars
+        run: |
+          # Adjust the jq keys to match the structure of your decrypted JSON.
+          export CLOUDFLARE_API_TOKEN=$(jq -r '.cloudflare_api_token' /tmp/sops.secrets.json)
+          export CLOUDFLARE_ACCOUNT_ID=$(jq -r '.cloudflare_account_id' /tmp/sops.secrets.json)
+
+      # -----------------------------------------------------------------
+      # 5️⃣ (Optional) Run the existing Cloudflare deployment steps
+      # -----------------------------------------------------------------
+      - name: Install wrangler (if not already present)
+        run: npm install -g wrangler@4.93.0
+
+      - name: Upload a new version
+        run: |
+          wrangler versions upload src/entry.js --assets=./dist
+
+      - name: Deploy latest version at 100 %
+        id: deploy
+        run: |
+          LATEST=$(wrangler versions list | head -12 | grep "Version ID" | head -1 | awk '{print $3}')
+          echo "latest_version=$LATEST" >> $GITHUB_OUTPUT
+          echo "Deploying version $LATEST at 100 %"
+          wrangler versions deploy "$LATEST" --percentage 100
+
+      - name: Post deployment info
+        if: always()
+        run: |
+          echo "✅ Deployed Cloudflare Workers version ${{ steps.deploy.outputs.latest_version }}"
