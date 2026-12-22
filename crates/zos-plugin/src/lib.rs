@@ -118,6 +118,8 @@ impl ZosPlugin for TilePlugin {
             "cf-select" => cf_select(&args),
             "cf-tag" => cf_tag(&args),
             "cf-limits" => cf_limits(&args),
+            "chat" => chat_cmd(args),
+            "chat-search" => chat_search(&args),
             other => Err(format!(
                 "unknown command: {other} (known: {})",
                 self.commands().join(", ")
@@ -667,6 +669,164 @@ fn cf_limits(_pos: &[String]) -> Result<Json, String> {
         ("note", Json::str("limits depend on Cloudflare plan; see `cf list` for plan names")),
         ("env", Json::str("set CLOUDFLARE_API_TOKEN for API calls")),
     ]))
+}
+
+/// `chat [search|list|sessions] <query...>` — search chat history from spool.
+/// Uses the pastebin-spool-v2 index.jsonl and .chat/sessions/ directories.
+fn chat_cmd(args: Vec<String>) -> Result<Json, String> {
+    let pos = positional(&args);
+    let sub = pos.first().map(String::as_str).unwrap_or("search");
+    match sub {
+        "search" => chat_search(&pos),
+        "list" => chat_list(&pos),
+        "sessions" => chat_sessions(&pos),
+        other => Err(format!(
+            "unknown chat subcommand: {other} (known: search, list, sessions)"
+        )),
+    }
+}
+
+/// `chat search <query...>` — search chat messages and posts for query terms.
+fn chat_search(pos: &[String]) -> Result<Json, String> {
+    let query = if pos.len() >= 2 {
+        pos[1..].join(" ")
+    } else if pos.len() == 1 {
+        pos[0].clone()
+    } else {
+        String::new()
+    };
+    if query.is_empty() {
+        return Err("usage: chat search <query>\nor: chat-search <query>".to_string());
+    }
+    search_spool(&query, 20)
+}
+
+/// `chat list` — list recent chat sessions.
+fn chat_list(_pos: &[String]) -> Result<Json, String> {
+    list_recent_sessions(10)
+}
+
+/// `chat sessions` — show session metadata.
+fn chat_sessions(_pos: &[String]) -> Result<Json, String> {
+    list_all_sessions()
+}
+
+/// Search the spool index.jsonl for query terms.
+fn search_spool(query: &str, limit: usize) -> Result<Json, String> {
+    let spool_dir = std::env::var("SPOOL_DIR")
+        .unwrap_or_else(|_| "/mnt/data3/pastebin-spool-v2".to_string());
+    let index_path = std::path::Path::new(&spool_dir).join("index.jsonl");
+    
+    if !index_path.exists() {
+        return Err(format!("spool index not found at {}", index_path.display()));
+    }
+    
+    let content = std::fs::read_to_string(&index_path)
+        .map_err(|e| format!("failed to read spool index: {e}"))?;
+    
+    let q = query.to_lowercase();
+    let mut results = Vec::new();
+    
+    for line in content.lines() {
+        if line.trim().is_empty() {
+            continue;
+        }
+        
+        // Parse JSONL line using tile_core::json codec
+        let entry = match tile_core::json::parse(line) {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        
+        // Check if query matches title, keywords, or filename
+        let title = entry.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let filename = entry.get("filename").and_then(|v| v.as_str()).unwrap_or("");
+        let description = entry.get("description").and_then(|v| v.as_str()).unwrap_or("");
+        let keywords = entry.get("keywords").and_then(|v| v.as_arr()).map(|arr| {
+            arr.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(" ")
+        }).unwrap_or_default();
+        
+        let searchable = format!("{} {} {} {}", title, filename, description, keywords).to_lowercase();
+        
+        if searchable.contains(&q) {
+            let result = Json::obj([
+                ("id", Json::str(entry.get("id").and_then(|v| v.as_str()).unwrap_or(""))),
+                ("title", Json::str(title)),
+                ("timestamp", Json::str(entry.get("timestamp").and_then(|v| v.as_str()).unwrap_or(""))),
+                ("cid", Json::str(entry.get("cid").and_then(|v| v.as_str()).unwrap_or(""))),
+                ("keywords", Json::str(keywords)),
+                ("size", Json::Num(entry.get("size").and_then(|v| v.as_f64()).unwrap_or(0.0))),
+            ]);
+            results.push(result);
+            
+            if results.len() >= limit {
+                break;
+            }
+        }
+    }
+    
+    Ok(Json::obj([
+        ("query", Json::str(query)),
+        ("count", Json::Num(results.len() as f64)),
+        ("results", Json::arr(results)),
+    ]))
+}
+
+/// List recent chat sessions from .chat/sessions/.
+fn list_recent_sessions(limit: usize) -> Result<Json, String> {
+    let spool_dir = std::env::var("SPOOL_DIR")
+        .unwrap_or_else(|_| "/mnt/data3/pastebin-spool-v2".to_string());
+    let sessions_dir = std::path::Path::new(&spool_dir).join(".chat").join("sessions");
+    
+    if !sessions_dir.exists() {
+        return Ok(Json::obj([
+            ("sessions", Json::arr(vec![])),
+            ("note", Json::str("no sessions directory found")),
+        ]));
+    }
+    
+    let mut entries: Vec<_> = std::fs::read_dir(&sessions_dir)
+        .map_err(|e| format!("failed to read sessions dir: {e}"))?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("jsonl"))
+        .collect();
+    
+    entries.sort_by(|a, b| {
+        b.path().metadata().unwrap().modified().unwrap()
+            .cmp(&a.path().metadata().unwrap().modified().unwrap())
+    });
+    
+    let mut results = Vec::new();
+    for entry in entries.into_iter().take(limit) {
+        let path = entry.path();
+        let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        
+        // Read first line for session info
+        let first_line = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| s.lines().nth(1).map(String::from));
+        
+        let session_info = first_line
+            .and_then(|s| tile_core::json::parse(&s).ok())
+            .and_then(|v| v.get("name").and_then(|n| n.as_str()).map(String::from))
+            .unwrap_or_else(|| name.to_string());
+        
+        results.push(Json::obj([
+            ("file", Json::str(name)),
+            ("session_name", Json::str(session_info)),
+            ("path", Json::str(path.display().to_string())),
+        ]));
+    }
+    
+    Ok(Json::obj([
+        ("count", Json::Num(results.len() as f64)),
+        ("sessions", Json::arr(results)),
+    ]))
+}
+
+/// List all sessions with metadata.
+fn list_all_sessions() -> Result<Json, String> {
+    list_recent_sessions(100)
 }
 
 /// `split_csv` helper reused by enrich_cmd and other commands.
