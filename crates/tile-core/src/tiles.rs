@@ -201,6 +201,21 @@ pub const TILES: &[TileSpec] = &[
         action: "bootstrap",
         js: "bootstrapNixOS",
     },
+    // Pastebin search tile: a paste whose body is a search query runs
+    // against the spool index and renders live results as the fragment —
+    // search pastes stay searchable by being pastes themselves.
+    TileSpec {
+        name: "search",
+        icon: "🔍",
+        version: "0.1.0",
+        description: "Live pastebin search: paste a query (search: … or *.search) and the tile renders matching spool posts — title, cid, timestamp, keywords — as results.",
+        mimes: &["application/vnd.tile.search"],
+        extensions: &[".search", ".query"],
+        prefixes: &["search:", "query:", "?search"],
+        contains: &[],
+        action: "search",
+        js: "searchPastebin",
+    },
 ];
 
 pub fn by_name(name: &str) -> Option<&'static TileSpec> {
@@ -397,15 +412,15 @@ mod tests {
     fn manifest_names_every_tile() {
         let m = manifest();
         // 5 rendering tiles + 5 control-plane tiles (interp/layout/shmem/git/debug)
-        // + the nixos bootstrap tile.
-        assert_eq!(m.get("count").unwrap().as_f64(), Some(13.0));
+        // + the nixos bootstrap tile + search tile.
+        assert_eq!(m.get("count").unwrap().as_f64(), Some(14.0));
         assert_eq!(m.get("protocol").unwrap().as_str(), Some("kant-tile/1"));
         let names: Vec<&str> = m
             .get("tiles")
             .and_then(|v| v.as_arr())
             .map(|rows| rows.iter().filter_map(|row| row.get("name").and_then(|v| v.as_str())).collect())
             .unwrap_or_default();
-        for expected in ["interp", "layout", "shmem", "git", "debug", "nixos"] {
+        for expected in ["interp", "layout", "shmem", "git", "debug", "nixos", "search"] {
             assert!(names.contains(&expected), "manifest missing tile {expected}: {names:?}");
         }
     }

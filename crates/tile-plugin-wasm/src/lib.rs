@@ -172,7 +172,7 @@ mod tests {
         // SAFETY: the answer is the buffer `publish` leaked.
         let answer = unsafe { std::slice::from_raw_parts(pointer, length) };
         let answer = String::from_utf8_lossy(answer).into_owned();
-        assert!(answer.contains("\"count\":13"), "{answer}");
+        assert!(answer.contains("\"count\":14"), "{answer}");
         tile_free_result(pointer as *mut u8);
     }
 
