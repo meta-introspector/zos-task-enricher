@@ -135,7 +135,9 @@ Before publishing, scan all enriched metadata and source code for PII (personall
 ./scripts/scan-pii.sh . > pii-scan-report.txt
 ```
 
-Focus on our own code (crates/, scripts/, docs/), not vendored dependencies.
+It scans for: emails, API keys, private keys, phone/SSN-like patterns in `.rs`, `.toml`, `.nix`, `.md`, `.json`, `.yaml`, `.yml`, `.env`, `.sh` files.
+
+**Expected**: Most hits will be in `vendor/Cargo.toml` files (authors emails from upstream dependencies). Those are vendored and not our concern, but they are flagged for visibility.
 
 **Common patterns to watch**:
 
@@ -143,8 +145,6 @@ Focus on our own code (crates/, scripts/, docs/), not vendored dependencies.
 - API keys / tokens in source (unlikely in this workspace)
 - Private keys (not present)
 - SSN / phone numbers (not present)
-
-**Expected**: Most "hits" will be in `vendor/Cargo.toml` files (authors emails). Those are vendored and not our concern, but we may wish to flag them.
 
 ## Cloudflare Publication
 
