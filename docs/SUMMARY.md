@@ -1,52 +1,50 @@
-# Summary – task‑enricher full‑stack stack
+# ZOS Task Enricher — Summary
 
-## Cloudflare / Workers
-- **wrangler** (CLI) – deploy, version‑manage, secret handling.
-- **cloudflared** – tunnel for local dev ingress.
-- **cloudflare‑devops skill** – full CI/CD reference, secret list, domain/tunnel setup.
-- **GitHub Actions secrets** – `CLOUDFLARE_API_TOKEN`, `CLOUDFLARE_ACCOUNT_ID`.
-- Deploy front‑end: `wrangler versions upload ...` → `wrangler versions deploy <id> --percentage 100`.
+## Project Overview
 
-## IPFS / Content‑addressed storage
-- **kant‑ipfs** binary – lightweight IPFS server (bitswap, Kademlia, HTTP gateway).
-- **IPFS RPC client** – `ipfs_execute` in `actionqueue.rs` (requests to `http://127.0.0.1:5001`).
-- **Tile‑server IPFS gateway** – `GET /ipfs/{cid}` serves the same block as `/p2p/block/{cid}`.
-- **tile‑cas** – CARv1 block store, splits binaries into 8 KiB CID‑v1 chunks.
-- **Re‑host flow** – `rehost_system` converts IPFS‑stored content into a p2p block.
+The ZOS Task Enricher is a zero-dependency Rust workspace that surfaces tile-framework functions as ZOS verbs and provides a tile plugin system. It includes:
 
-## tile‑server (p2p + IPFS gateway)
-- **Binary** – `target/release/tile-server`.
-- **Systemd unit** – `systemd/tile-service.service`.
-- **Routes** – `/tiles`, `/plugin`, `/app`, `/p2p`, `/ipfs`, `/rehost`.
-- **Dual exposure** – same block reachable via `/p2p/block/{cid}` and `/ipfs/{cid}`.
+- **Tile Plugin** — 14 tiles (5 render + 5 control-plane + nixos + search) surfaced as ZOS verbs
+- **ZOS Plugin** — `chat`, `chat-search`, `cf`, `enrich`, `document`, `rebuild`, `git`, `debug`, `layout`, `shmem`, `interp`, `js`, `lisp`, `prolog`
+- **ISO Self-Hosting** — NixOS ISO with ZOS CLI, Cloudflare mock, minimal server
+- **Pastebin Integration** — Spool search, chat history, tile discovery
 
-## ZOS plugin contract
-- **Trait `ZosPlugin`** – `name`, `version`, `commands`, `execute(command, args) -> Json`.
-- **TilePlugin** – name “tile‑service”, version `tile_core::VERSION`, command list includes `list render status serve p2p js lisp prolog interp layout shmem git debug rebuild enrich document`.
-- **Transport crates** – `.so` (tile‑plugin‑cdylib), `.wasm` (tile‑plugin‑wasm), `tile‑ffi` (dlopen host).
+## Recent Additions (2026-12-27)
 
-## Tile‑framework (control‑plane tiles)
-- `debug`, `git`, `interp`, `layout`, `shmem`, `rebuild`, `taskenrich`, `actionqueue` (includes `ipfs_execute`).
+### ZOS Plugin Verbs
+- `chat search <query>` — search spool index.jsonl
+- `chat-search <query>` — standalone query
+- `chat list` / `chat sessions` — list chat sessions
 
-## Build & Deploy pipeline
-1. `nix develop` – enter dev shell.
-2. `./scripts/build.sh` – builds `.so`, wasm, tile‑server, etc.
-3. `nix build .#all` – Nix store build.
-4. `./target/release/tile-server serve --port 8870` – start server.
-5. Cloudflare deploy: `wrangler versions upload ...` → `wrangler versions deploy <id> --percentage 100`.
+### Search Tile (🔍)
+- 14th tile in registry
+- Detection: `.search`/`.query` extension, `search:`/`query:`/`/search` prefix
+- Action: `search`, JS: `searchPastebin`
 
-## IPFS publish
-```bash
-# add a file (e.g., SUMMARY.md) to IPFS
-kant-ipfs add docs/SUMMARY.md
-# => prints the CID, e.g. QmXy...
-```
+### Documentation & Workflows
+- `docs/search-tile.md` — tile specification
+- `docs/chat-search.md` — ZOS verb documentation
+- `docs/iso-package-index.md` — ISO package indexing plan
+- `docs/WORKFLOWS.md` — canonical pipeline: Document → GitHub → Pastebin → Nix → IPFS
+- `scripts/scan-pii.sh` — PII scanner for codebase
 
-## Static hosting of IPFS content
-- Copy `SUMMARY.md` (or any static file) into `web/` (the tile‑server’s static directory).
-- The tile‑server will serve it at `http://<host>:8870/app/<cid>` or via the static file path.
-- Since the tile‑server already serves static assets from `web/`, this gives you static hosting without extra quotas.
+### Pastebin Posts (via `zos paste post`)
+- WORKFLOWS.md: `/paste/20261223_181503_publishing_workflows_this_document_describes_the_dztsmuoy4vbg`
+- ISO Package Index: `/paste/20261223_182607_iso_package_index_goal_duhpykecm2vf`
+- Search Tile doc: posted
+- Chat Search doc: posted
 
---- 
+### GitHub
+- `main @ 1d73d29` — https://github.com/meta-introspector/zos-task-enricher
 
-*End of summary.*
+## Verification
+- `cargo test --workspace` → 50/50 pass
+- `nix build .#all` → succeeds
+- `zos-plugin list` → `"count":14`
+- `zos-plugin chat search "term"` → returns spool matches
+- `zos paste search "term"` → returns indexed pastes
+
+## Zero-Dependency Design
+- No serde, no external crates except tile-webapp
+- JSON codec: `tile_core::json::parse()`, `Json::obj`, `Json::str`, `Json::arr`
+- Plugin ABI: strings in, JSON out
