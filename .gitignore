@@ -3,6 +3,9 @@
 /blocks
 /result
 /.direnv
+
+# Vendored crates — not tracked; published to nora and fetched by the flake.
+/vendor
 # staged by scripts/build.sh: the tile ABI module, and the app's wasm-bindgen
 # output. web/index.html and web/app.js are source.
 /web/tile_plugin_wasm.wasm

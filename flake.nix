@@ -5,13 +5,26 @@
     # The local nixpkgs mirror the other flakes in this tree use, so evaluation
     # works without network.
     nixpkgs.url = "git+file:///mnt/data1/git/github.com/NixOS/nixpkgs.git?ref=master";
+    crane.url = "github:ipetkov/crane/8833b7dc3c7426ce1110ed6fed31b6f63d74f2dc";
   };
 
   outputs =
-    { self, nixpkgs }:
+    { self, nixpkgs, crane }:
     let
       system = "x86_64-linux";
       pkgs = nixpkgs.legacyPackages.${system};
+
+      # The crates for tile-webapp come from nora, the local registry, over
+      # HTTPS. Cargo.lock names the crates.io source, so point that source's
+      # downloads at nora; the sha256 in Cargo.lock still checks the bytes.
+      # vendor/ is not tracked; the vendored crates are published to nora.
+      craneLibOrig = crane.mkLib pkgs;
+      craneLib = craneLibOrig.appendCrateRegistries [
+        (craneLibOrig.registryFromDownloadUrl {
+          indexUrl = "https://github.com/rust-lang/crates.io-index";
+          dl = "https://solana.solfunmeme.com/nora/cargo/api/v1/crates/{crate}/{version}/download";
+        })
+      ];
 
       src = pkgs.lib.cleanSourceWith {
         src = ./.;
@@ -21,6 +34,8 @@
             base = baseNameOf (toString path);
           in
           !(builtins.elem base [
+            ".cargo"
+            "vendor"
             "target"
             "dist"
             "blocks"
@@ -35,10 +50,13 @@
           ]);
       };
 
-      # A cargo build in a derivation with nothing fetched. `--locked --offline`
-      # is what makes the build reproducible: the lockfile is committed and the
-      # only external crates (the app's wasm-bindgen and web-sys) are checked in
-      # under vendor/, which `.cargo/config.toml` points the registry at.
+      # The vendored crate sources come from crane's vendorCargoDeps, which
+      # fetches each crate from nora. `--locked --offline` keeps the build
+      # reproducible: the lockfile is committed and the crate sources are in
+      # the store; the app's wasm-bindgen and web-sys are the only external
+      # crates.
+      cargoVendorDir = craneLib.vendorCargoDeps { inherit src; };
+
       rustBuild =
         {
           pname,
@@ -66,6 +84,8 @@
               ''
                 runHook preBuild
                 export CARGO_HOME="$TMPDIR/cargo-home"
+                mkdir -p "$CARGO_HOME"
+                cat ${cargoVendorDir}/config.toml >> "$CARGO_HOME/config.toml"
                 ${pkgs.lib.concatStringsSep "\n" (
                   pkgs.lib.mapAttrsToList (name: value: "export ${name}=${pkgs.lib.escapeShellArg value}") env
                 )}
@@ -131,6 +151,8 @@
           buildPhase = ''
             runHook preBuild
             export CARGO_HOME="$TMPDIR/cargo-home"
+            mkdir -p "$CARGO_HOME"
+            cat ${cargoVendorDir}/config.toml >> "$CARGO_HOME/config.toml"
             export CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_LINKER="${pkgs.lld}/bin/lld"
             cargo build --release --locked --offline --target wasm32-unknown-unknown -p tile-webapp
             # The splitter/CAR writer is a host binary in the same workspace.
@@ -183,6 +205,8 @@
         buildPhase = ''
           runHook preBuild
           export CARGO_HOME="$TMPDIR/cargo-home"
+          mkdir -p "$CARGO_HOME"
+          cat ${cargoVendorDir}/config.toml >> "$CARGO_HOME/config.toml"
           cargo test --release --locked --offline --workspace
           runHook postBuild
         '';
